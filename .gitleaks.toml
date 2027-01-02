@@ -10,8 +10,11 @@ regexTarget = "line"
 paths = [
   '^tests/test_batch1_hardening\.py$',
   '^tests/test_telemetry_redaction\.py$',
+  '^tests/test_eval_a_tier_round2\.py$',
 ]
 regexes = [
   'approval_token="skv_apv_secret123"',
   'Authorization: Bearer sk-secret-42',
+  'gl_dot = "glpat-abcd1234\.01\.1234567890"',
+  'wJalrXUtnFEMI',
 ]
