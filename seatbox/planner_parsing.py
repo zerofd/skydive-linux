@@ -11,9 +11,16 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .actor_types import ActorStep
-from .prompt_profiles_arena import LIVE_PROMPT as LIVE_PROMPT
-from .prompt_profiles_arena import REACTION_PROMPT as REACTION_PROMPT
 from .warm_providers import WARM_PROVIDER_ORDER
+
+
+def __getattr__(name: str) -> Any:
+    # Lazily expose legacy Arena prompt constants so importing planner_parsing never loads Arena prompts.
+    if name in ("LIVE_PROMPT", "REACTION_PROMPT"):
+        from . import prompt_profiles_arena
+
+        return getattr(prompt_profiles_arena, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _log = logging.getLogger(__name__)
 

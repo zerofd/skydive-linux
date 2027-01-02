@@ -10,8 +10,28 @@ from datetime import datetime, timezone
 DEFAULT_COOLDOWN_MIN_S = 8.0
 DEFAULT_COOLDOWN_MAX_S = 30.0
 DEFAULT_COOLDOWN_FALLBACK_S = 12.0
+DEFAULT_TRANSIENT_COOLDOWN_S = 8.0
 DEFAULT_WAIT_MIN_S = 0.5
 DEFAULT_WAIT_MAX_S = 15.0
+
+_SHARED_MODEL_COOLDOWNS: dict[str, float] = {}
+
+
+def get_shared_model_cooldowns() -> dict[str, float]:
+    """Return the process-wide model cooldown registry shared across planners and warm pools."""
+    return _SHARED_MODEL_COOLDOWNS
+
+
+def reset_shared_model_cooldowns() -> None:
+    """Clear the process-wide model cooldown registry (useful for isolated tests)."""
+    _SHARED_MODEL_COOLDOWNS.clear()
+
+
+def clamp_transient_cooldown(parsed_retry_after: float | None = None) -> float:
+    """Compute a bounded cooldown duration in seconds after transient 5xx responses."""
+    if parsed_retry_after is not None:
+        return min(DEFAULT_COOLDOWN_MAX_S, max(DEFAULT_TRANSIENT_COOLDOWN_S, parsed_retry_after))
+    return DEFAULT_TRANSIENT_COOLDOWN_S
 
 _RATE_LIMIT_STATUS_RE = re.compile(r"\b(?:http\s*429|status(?:\s+code)?\s*[:=]?\s*429|error\s*429)\b")
 

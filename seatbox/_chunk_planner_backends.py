@@ -24,7 +24,6 @@ from .planner_parsing import (
 )
 from .planner_transport import ThinkingStallError, ThinkingStallGuard
 from .pointing import normalize_pointing_url
-from .prompt_profiles_arena import TURN1_STRATEGY_CHECKLIST as _TURN1_STRATEGY_CHECKLIST
 from .retry_utils import (
     clamp_rate_limit_cooldown,
     compute_rate_limit_wait,
@@ -305,7 +304,7 @@ async def plan_chunk_with_llm(
     reflection_hint: str = "",
     detect_cli_planner_fn: Callable[[str], tuple[str, str] | None] | None = None,
     prune_prefix_messages_fn: Callable[..., list[dict[str, Any]]] | None = None,
-    turn1_checklist: str = _TURN1_STRATEGY_CHECKLIST,
+    turn1_checklist: str = "",
 ) -> tuple[dict[str, Any] | None, str, str, int, int, bool]:
     detect_fn = detect_cli_planner_fn or detect_cli_planner
     prune_fn = prune_prefix_messages_fn or prune_prefix_messages
@@ -396,6 +395,10 @@ async def plan_chunk_with_llm(
         if round_num == 1 or not has_prior_user:
             turn_lines.append(f"Goal: {goal}")
             if planner.prompt_profile == "realtime-bench":
+                if not turn1_checklist:
+                    from .prompt_profiles_arena import TURN1_STRATEGY_CHECKLIST
+
+                    turn1_checklist = TURN1_STRATEGY_CHECKLIST
                 turn_lines.append(turn1_checklist)
         if mem_txt:
             turn_lines.append(_wrap_untrusted_text(mem_txt))

@@ -165,7 +165,7 @@ More evaluation notes: [EVALUATION.md](EVALUATION.md).
 
 ## How It Compares
 
-*Snapshot verified 2027-01-02 (post-PR-#3/#4 branch, prior audit snapshot `seatbox` `5f25a13`; `BUADive` `8fda1d1` / `v6.0.1+`, `DeskDive` `b47bf4f` / `v0.6.0-rc3`, `Freefall` `fa158a3` / `v0.6.0`).*
+*Snapshot verified 2027-01-02 (`fix/eval-p0-p1-fixes`, `0` files `>=1,500 LOC`, `mypy seatbox` `113/113` clean; `BUADive` `8fda1d1` / `v6.0.1+`, `DeskDive` `b47bf4f` / `v0.6.0-rc3`, `Freefall` `fa158a3` / `v0.6.0`).*
 
 | Feature | `seatbox` | [OpenAI Skydive](https://openai.com) | [BUADive](https://github.com/AliSharjeell/BUADive) | [DeskDive](https://github.com/lymvista/DeskDive) | [Freefall](https://github.com/walidboulanouar/freefall) |
 | --- | --- | --- | --- | --- | --- |

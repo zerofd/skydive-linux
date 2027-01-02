@@ -1,0 +1,320 @@
+{
+  "benchmark": "seatbox_realtime_local_dsp",
+  "synthetic_local_not_blind_arena": true,
+  "not_a_real_model_run": true,
+  "disclaimer": "Synthetic deterministic local CPU benchmark covering audio_dsp, live_classifiers motion delta, and live_protocols tool translation. NOT a live model run and NOT a blind Arena score.",
+  "timestamp_utc": "2027-01-02T12:00:34.680387+00:00",
+  "environment": {
+    "python": "3.13.16",
+    "platform": "Linux-7.3.8-1-cachyos-x86_64-with-glibc2.44",
+    "numpy": "2.5.5"
+  },
+  "audio_dsp": {
+    "sample_rate_hz": 16000,
+    "chunk_samples": 320,
+    "chunk_duration_ms": 20.0,
+    "feed_chunk_latency_ms": {
+      "n": 1191,
+      "mean_ms": 0.3558,
+      "p50_ms": 0.0219,
+      "p95_ms": 1.059,
+      "p99_ms": 1.1304,
+      "max_ms": 9.166
+    },
+    "onset_detection": {
+      "target_bpm": 120.0,
+      "expected_onsets": 12,
+      "detected_onsets": 12,
+      "matched_within_50ms": 12,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "timing_error_ms": {
+        "n": 12,
+        "mean_ms": 10.0,
+        "p50_ms": 10.0,
+        "p95_ms": 10.0,
+        "p99_ms": 10.0,
+        "max_ms": 10.0
+      },
+      "beat_phase_bpm": 120.0,
+      "beat_phase_confidence": 1.0,
+      "beat_phase_err_bpm": 0.0
+    },
+    "yin_pitch_pure_sine": {
+      "expected_notes": [
+        60,
+        62,
+        64,
+        65,
+        67,
+        69,
+        71,
+        72
+      ],
+      "detected_midis": [
+        60,
+        62,
+        64,
+        65,
+        67,
+        69,
+        71,
+        72
+      ],
+      "expected_count": 8,
+      "detected_count": 8,
+      "count_match": true,
+      "exact_midi_hits": 8,
+      "exact_midi_accuracy": 1.0,
+      "median_abs_cents_err": 5.225,
+      "max_abs_cents_err": 20.618,
+      "phrase_exact_match": true
+    },
+    "yin_pitch_transposed_up5": {
+      "expected_notes": [
+        65,
+        67,
+        69,
+        70,
+        72,
+        74,
+        76,
+        77
+      ],
+      "detected_midis": [
+        65,
+        67,
+        69,
+        70,
+        72,
+        74,
+        76,
+        77
+      ],
+      "expected_count": 8,
+      "detected_count": 8,
+      "count_match": true,
+      "exact_midi_hits": 8,
+      "exact_midi_accuracy": 1.0,
+      "median_abs_cents_err": 2.782,
+      "max_abs_cents_err": 6.194,
+      "phrase_exact_match": true
+    },
+    "yin_pitch_transposed_dn3": {
+      "expected_notes": [
+        57,
+        59,
+        61,
+        62,
+        64,
+        66,
+        68,
+        69
+      ],
+      "detected_midis": [
+        57,
+        59,
+        61,
+        62,
+        64,
+        66,
+        68,
+        69
+      ],
+      "expected_count": 8,
+      "detected_count": 8,
+      "count_match": true,
+      "exact_midi_hits": 8,
+      "exact_midi_accuracy": 1.0,
+      "median_abs_cents_err": 10.226,
+      "max_abs_cents_err": 42.518,
+      "phrase_exact_match": true
+    },
+    "matches_phrase": {
+      "exact_match": true,
+      "transposed_up5_match": true,
+      "transposed_dn3_match": true,
+      "transposed_rejected_when_false": true,
+      "wrong_interval_rejected": true,
+      "mid_reset_allowed": true,
+      "mid_reset_disallowed": true
+    },
+    "detect_reference_change": {
+      "expected_new_ref": [
+        62,
+        65,
+        69,
+        74
+      ],
+      "detected_new_ref": [
+        62,
+        65,
+        69,
+        74
+      ],
+      "matched": true,
+      "no_false_positive_without_gap": true
+    },
+    "estimate_bpm": {
+      "90_bpm": {
+        "expected": 90.0,
+        "estimated": 90.0,
+        "abs_err": 0.0,
+        "within_1_bpm": true
+      },
+      "120_bpm": {
+        "expected": 120.0,
+        "estimated": 120.0,
+        "abs_err": 0.0,
+        "within_1_bpm": true
+      },
+      "140_bpm": {
+        "expected": 140.0,
+        "estimated": 140.0,
+        "abs_err": 0.0,
+        "within_1_bpm": true
+      },
+      "missed_onset_120_bpm": {
+        "expected": 120.0,
+        "estimated": 120.0,
+        "within_1_bpm": true
+      },
+      "irregular_rejected": {
+        "estimated": null,
+        "returned_none": true
+      }
+    }
+  },
+  "live_classifiers": {
+    "frame_size": [
+      640,
+      360
+    ],
+    "frames_tested": 200,
+    "output_shape": [
+      48,
+      64,
+      3
+    ],
+    "output_shape_ok": true,
+    "downsample_for_motion_ms": {
+      "n": 200,
+      "mean_ms": 0.0858,
+      "p50_ms": 0.0846,
+      "p95_ms": 0.093,
+      "p99_ms": 0.1027,
+      "max_ms": 0.1087
+    },
+    "compute_motion_delta_ms": {
+      "n": 199,
+      "mean_ms": 0.0138,
+      "p50_ms": 0.0131,
+      "p95_ms": 0.0188,
+      "p99_ms": 0.0224,
+      "max_ms": 0.0229
+    },
+    "static_delta_zero": true,
+    "static_delta": 0.0,
+    "moving_delta_min": 0.001734,
+    "moving_delta_mean": 0.002595,
+    "moving_delta_positive": true
+  },
+  "live_protocols": {
+    "tools_tested": 8,
+    "all_tools_valid": true,
+    "passthrough_ok": true,
+    "translate_latency_ms": {
+      "n": 200,
+      "mean_ms": 0.0007,
+      "p50_ms": 0.0007,
+      "p95_ms": 0.0009,
+      "p99_ms": 0.0012,
+      "max_ms": 0.002
+    },
+    "per_tool": {
+      "audio_trigger": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": false,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "audio_trigger"
+        ]
+      },
+      "hold_and_track": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": false,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "hold_and_track"
+        ]
+      },
+      "rhythm_lanes": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": false,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "rhythm_lanes"
+        ]
+      },
+      "select_by_speech": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": true,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "click",
+          "select_by_speech"
+        ]
+      },
+      "servo_target": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": false,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "servo_target"
+        ]
+      },
+      "speech_loop": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": false,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "speech_loop"
+        ]
+      },
+      "track_object": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": true,
+        "has_start_click": true,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "click",
+          "track_object"
+        ]
+      },
+      "watch_trigger": {
+        "passed": true,
+        "translated_name": "act",
+        "replace": false,
+        "has_start_click": false,
+        "defaults_ok": true,
+        "validated_kinds": [
+          "watch_trigger"
+        ]
+      }
+    }
+  }
+}

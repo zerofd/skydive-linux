@@ -24,11 +24,15 @@ try:
 except ImportError:
     np = None  # type: ignore[assignment]
 
+_IMAGE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, TypeError, SyntaxError)
 try:
     from PIL import Image, ImageDraw
 except ImportError:
     Image = None  # type: ignore[assignment]
     ImageDraw = None  # type: ignore[assignment]
+else:
+    _IMAGE_ERRORS = (*_IMAGE_ERRORS, Image.DecompressionBombError)
+_IMAGE_INDEX_ERRORS: tuple[type[Exception], ...] = (*_IMAGE_ERRORS, IndexError)
 
 
 @dataclass
@@ -51,8 +55,8 @@ def decode_gray_thumb(jpeg: bytes, size: tuple[int, int] = (160, 90)) -> Any:
         with Image.open(io.BytesIO(jpeg)) as im:
             g = im.convert("L").resize(size, Image.Resampling.BILINEAR)
             return np.asarray(g, dtype=np.uint8)
-    except Exception as exc:
-        _log.debug("ignored fallback error in visual_stream:%d: %s", 51, exc)
+    except _IMAGE_ERRORS as exc:
+        _log.debug("ignored fallback error in visual_stream.decode_gray_thumb: %s", exc)
         return None
 
 
@@ -219,9 +223,8 @@ class SeatCaptureHub:
                 elif dirty_bbox is not None:
                     area_frac = float(dirty_bbox[2] * dirty_bbox[3]) / float(max(1, src_w * src_h))
                 self._last_rgb = cur_rgb
-            except Exception as exc:
-                _log.debug("ignored fallback error in visual_stream:%d: %s", 218, exc)
-                pass
+            except _IMAGE_INDEX_ERRORS as exc:
+                _log.debug("ignored fallback error in visual_stream.SeatCaptureHub.poll_once: %s", exc)
 
         dirty_crop = b""
         if (
@@ -292,8 +295,8 @@ def compose_keyframe_strip(
                     draw.rectangle([(0, 0), (tw - 1, banner_h - 1)], fill=bg)
                     draw.text((8, 5), label, fill=fg)
                 tiles.append(tile)
-        except Exception as exc:
-            _log.debug("ignored fallback error in visual_stream:%d: %s", 290, exc)
+        except _IMAGE_ERRORS as exc:
+            _log.debug("ignored fallback error in visual_stream.compose_keyframe_strip: %s", exc)
             continue
     if not tiles:
         return b""
@@ -479,9 +482,9 @@ class VisualEventStream:
             self._task = None
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
-            except (TimeoutError, asyncio.CancelledError, Exception):
+            except (TimeoutError, asyncio.CancelledError, OSError, RuntimeError):
                 task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
+                with contextlib.suppress(asyncio.CancelledError, OSError, RuntimeError):
                     await task
 
     async def _loop(self) -> None:
@@ -515,7 +518,8 @@ class VisualEventStream:
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                _log.debug("capture iteration failed in VisualEventStream._loop: %s", exc)
                 await asyncio.sleep(0.1)
             elapsed_s = (monotonic_ms() - t0) / 1000.0
             sleep_s = period - elapsed_s

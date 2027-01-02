@@ -52,6 +52,7 @@ from .retry_utils import (
     clamp_rate_limit_cooldown,
     compute_rate_limit_wait,
     extract_rate_limit_retry_after as _extract_rate_limit_retry_after,
+    get_shared_model_cooldowns,
     jittered_backoff as _jittered_backoff,
     parse_retry_after as _parse_retry_after,
 )
@@ -312,7 +313,7 @@ class WarmProviderPool:
         self.profile_store = profile_store
         self.profile_name = str(profile_name or "").strip()
         self.max_429_retries = max(0, int(max_429_retries))
-        self._model_cooldowns: dict[str, float] = {}
+        self._model_cooldowns: dict[str, float] = get_shared_model_cooldowns()
         self._clients: dict[str, BaseWarmClient] = {}
         self._compaction: dict[str, _SessionCompactionState] = {}
         self._session_last_provider: dict[str, str] = {}

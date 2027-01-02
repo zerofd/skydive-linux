@@ -31,15 +31,14 @@ jobs:
           test -x native/seatbox_wl
           test -x native/seatbox_overlay
           for bin in native/seatbox_wl_asan native/seatbox_overlay_asan; do
-            if [ -x "$bin" ]; then
-              set +e
-              out=$("./$bin" </dev/null 2>&1)
-              rc=$?
-              set -e
-              printf '%s\n' "$out"
-              ! printf '%s\n' "$out" | grep -qE "AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|runtime error:"
-              test "$rc" -eq 0 -o "$rc" -eq 1
-            fi
+            test -x "$bin"
+            set +e
+            out=$("./$bin" </dev/null 2>&1)
+            rc=$?
+            set -e
+            printf '%s\n' "$out"
+            ! printf '%s\n' "$out" | grep -qE "AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|runtime error:"
+            test "$rc" -eq 0 -o "$rc" -eq 1
           done
           mkdir -p dist-release-arm64/native-bundle
           cp native/seatbox_wl dist-release-arm64/seatbox_wl-linux-aarch64

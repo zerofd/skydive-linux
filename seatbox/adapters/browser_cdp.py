@@ -23,6 +23,16 @@ from ..policy import SecurityPolicy, is_loopback_host
 from ..router import ActionContext
 from ..timing import monotonic_ms
 
+_log = logging.getLogger(__name__)
+
+_CDP_ERRORS: tuple[type[Exception], ...] = (OSError, RuntimeError, TimeoutError, ValueError, TypeError)
+try:
+    from playwright.async_api import Error as _PlaywrightError
+except ImportError:
+    pass
+else:
+    _CDP_ERRORS = (_PlaywrightError, *_CDP_ERRORS)
+
 CDP_SUPPORTED_INTENTS: frozenset[str] = frozenset({
     "set_value",
     "activate",
@@ -276,11 +286,11 @@ class BrowserCdpAdapter:
     async def close(self) -> None:
         async with self._lock:
             for browser in list(self._browsers.values()):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(*_CDP_ERRORS):
                     await browser.close()
             self._browsers.clear()
             if self._pw_cm is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(*_CDP_ERRORS):
                     await self._pw_cm.__aexit__(None, None, None)
                 self._pw_cm = None
                 self._pw = None
@@ -312,8 +322,8 @@ class BrowserCdpAdapter:
                 try:
                     if existing.is_connected():
                         return existing, ""
-                except Exception as exc:
-                    logging.getLogger(__name__).debug("Cached CDP connection unavailable (%s)", type(exc).__name__)
+                except _CDP_ERRORS as exc:
+                    _log.debug("Cached CDP connection unavailable (%s)", type(exc).__name__)
                 self._browsers.pop(norm, None)
 
             if self._pw is None:
@@ -326,7 +336,7 @@ class BrowserCdpAdapter:
 
             try:
                 browser = await self._pw.chromium.connect_over_cdp(norm, timeout=self.connect_timeout_ms)
-            except Exception as exc:
+            except _CDP_ERRORS as exc:
                 return None, f"cdp_connect_failed:{type(exc).__name__}:{exc}"
             self._browsers[norm] = browser
             return browser, ""
@@ -400,7 +410,7 @@ class BrowserCdpAdapter:
                 _DOM_SNAPSHOT_JS,
                 {"maxElements": int(max_elements), "includeHidden": bool(include_hidden)},
             )
-        except Exception as exc:
+        except _CDP_ERRORS as exc:
             return {"ok": False, "status": "unavailable", "error": f"dom_eval_failed:{exc}", "planner_calls": 0, "image_bytes": 0}
 
         elements: list[dict[str, Any]] = list(raw.get("elements") or [])
@@ -681,7 +691,7 @@ class BrowserCdpAdapter:
 
         try:
             meta = await self._inspect_element(loc)
-        except Exception as exc:
+        except _CDP_ERRORS as exc:
             return {"ok": False, "status": "failed", "error": f"inspect_failed:{exc}", "planner_calls": 0, "image_bytes": 0}
 
         if kind == "read_value":
@@ -815,7 +825,7 @@ class BrowserCdpAdapter:
                 opt_s = str(opt)
                 try:
                     selected_vals = await loc.select_option(value=opt_s, timeout=timeout_ms)
-                except Exception:
+                except _CDP_ERRORS:
                     selected_vals = await loc.select_option(label=opt_s, timeout=timeout_ms)
             readback = await loc.evaluate(
                 """el => {
@@ -863,7 +873,7 @@ class BrowserCdpAdapter:
         wait_until = str(intent.get("wait_until") or "domcontentloaded")
         try:
             await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
-        except Exception as exc:
+        except _CDP_ERRORS as exc:
             return {"ok": False, "status": "failed", "error": f"navigate_failed:{exc}", "planner_calls": 0, "image_bytes": 0}
         # Recheck final origin after any redirects (Task 3 security invariant)
         final_url = str(page.url or "")
@@ -902,7 +912,7 @@ class BrowserCdpAdapter:
         max_rows = int(intent.get("max_rows") or 200)
         try:
             raw = await page.evaluate(_EXTRACT_TABLE_JS, {"selector": sel, "maxRows": max_rows})
-        except Exception as exc:
+        except _CDP_ERRORS as exc:
             return {
                 "ok": False,
                 "status": "failed",
@@ -1101,7 +1111,7 @@ class BrowserCdpAdapter:
                 else:
                     try:
                         await loc.select_option(value=str(opt), timeout=timeout_ms)
-                    except Exception:
+                    except _CDP_ERRORS:
                         await loc.select_option(label=str(opt), timeout=timeout_ms)
                 readback = await loc.evaluate(
                     "el => ({ value: String(el.value || ''), index: el.selectedIndex })"
@@ -1177,7 +1187,7 @@ class BrowserCdpAdapter:
             loc = page.locator(sel) if sel else page.get_by_role(str(intent.get("role") or "button"), name=target)
             try:
                 await loc.first.wait_for(state="visible", timeout=timeout_ms)
-            except Exception as exc:
+            except _CDP_ERRORS as exc:
                 return {"ok": False, "status": "failed", "error": f"wait_selector_timeout:{exc}", "planner_calls": 0, "image_bytes": 0}
             return {
                 "ok": True,
@@ -1217,7 +1227,7 @@ class BrowserCdpAdapter:
                 return {"ok": False, "status": "failed", "error": "text_present_requires_text", "planner_calls": 0, "image_bytes": 0}
             try:
                 await page.get_by_text(needle).first.wait_for(state="visible", timeout=timeout_ms)
-            except Exception as exc:
+            except _CDP_ERRORS as exc:
                 return {"ok": False, "status": "failed", "error": f"text_present_timeout:{exc}", "planner_calls": 0, "image_bytes": 0}
             return {
                 "ok": True,

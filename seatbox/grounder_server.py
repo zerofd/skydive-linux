@@ -4,6 +4,7 @@ from __future__ import annotations
 import atexit
 import ctypes
 import json
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ from typing import Any
 
 import httpx
 
+_log = logging.getLogger(__name__)
 _PR_SET_PDEATHSIG = 1
 _MANAGED_PROCS: list[subprocess.Popen[bytes]] = []
 
@@ -27,10 +29,8 @@ def _linux_set_pdeathsig() -> None:
     try:
         libc = ctypes.CDLL("libc.so.6")
         libc.prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
-    except Exception as exc:
-        import logging
-
-        logging.getLogger(__name__).debug("prctl PR_SET_PDEATHSIG unavailable: %s", exc)
+    except (OSError, AttributeError, ctypes.ArgumentError, ValueError) as exc:
+        _log.debug("prctl PR_SET_PDEATHSIG unavailable: %s", exc)
 
 
 def _cleanup_managed_procs() -> None:
@@ -39,14 +39,12 @@ def _cleanup_managed_procs() -> None:
             try:
                 proc.terminate()
                 proc.wait(timeout=2.0)
-            except Exception as exc:
-                import logging
-
-                logging.getLogger(__name__).debug("grounder terminate failed, killing: %s", exc)
+            except (OSError, subprocess.SubprocessError) as exc:
+                _log.debug("grounder terminate failed, killing: %s", exc)
                 try:
                     proc.kill()
-                except Exception as kill_exc:
-                    logging.getLogger(__name__).debug("grounder kill failed: %s", kill_exc)
+                except OSError as kill_exc:
+                    _log.debug("grounder kill failed: %s", kill_exc)
     _MANAGED_PROCS.clear()
 
 
@@ -266,7 +264,7 @@ def grounder_health(url: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}", timeout_
         resp = httpx.get(f"{base}/health", timeout=timeout_s, trust_env=False)
         ok = resp.status_code == 200 and resp.json().get("status") == "ok"
         return {"ok": ok, "url": base, "status_code": resp.status_code}
-    except Exception as exc:
+    except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError) as exc:
         return {"ok": False, "url": base, "error": str(exc)}
 
 

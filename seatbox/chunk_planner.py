@@ -30,8 +30,6 @@ from .fast_actor import ActorRunResult, ActorStep, FastActor
 from .instant_commands import InstantCommandRouter, describe_plan
 from .planner_parsing import (
     CHUNK_SYSTEM_PROMPT,
-    LIVE_PROMPT,
-    REACTION_PROMPT,
     DoResult,
     TieredPlannerRouter as TieredPlannerRouter,
     _compact_prefix_history as _compact_prefix_history,
@@ -51,11 +49,12 @@ from .planner_transport import (
     pooled_client,
 )
 from .pointing import normalize_pointing_url
-from .prompt_profiles_arena import TURN1_STRATEGY_CHECKLIST as _TURN1_STRATEGY_CHECKLIST
 from .prompt_registry import PromptProfile, build_desktop_system_prompt
 from .retry_utils import (
     clamp_rate_limit_cooldown as clamp_rate_limit_cooldown,
+    clamp_transient_cooldown,
     compute_rate_limit_wait as compute_rate_limit_wait,
+    get_shared_model_cooldowns,
     jittered_backoff as _jittered_backoff,  # noqa: F401
     parse_retry_after as _parse_retry_after,  # noqa: F401
 )
@@ -208,7 +207,7 @@ class ChunkPlanner:
         self._supports_reasoning_effort = True
         self._supports_json_mode = True
         self._last_capability_key: tuple[str, str] | None = None
-        self._model_cooldowns: dict[str, float] = {}
+        self._model_cooldowns: dict[str, float] = get_shared_model_cooldowns()
         self.max_consecutive_empty_turns = max(2, int(max_consecutive_empty_turns))
         self._empty_retry_level: int = 0
         self._last_completion_tokens: int = 0
@@ -254,6 +253,8 @@ class ChunkPlanner:
 
     def _resolve_system_prompt(self, *, goal: str, mode: str, digest: str) -> tuple[str, list[str]]:
         if self.prompt_profile == "legacy":
+            from .prompt_profiles_arena import LIVE_PROMPT, REACTION_PROMPT
+
             return (LIVE_PROMPT if self.realtime else CHUNK_SYSTEM_PROMPT) + REACTION_PROMPT, ["legacy"]
         win_title = ""
         hypr = getattr(self.client, "hypr", None)
@@ -341,7 +342,9 @@ class ChunkPlanner:
                     )
                     continue
                 if resp.status_code in (500, 502, 503, 504):
-                    self._model_cooldowns[m] = time.monotonic() + 8.0
+                    self._model_cooldowns[m] = time.monotonic() + clamp_transient_cooldown(
+                        _parse_retry_after(resp.headers.get("retry-after"))
+                    )
                     if attempt_i < 2:
                         await asyncio.sleep(0.08)
                     continue
@@ -591,7 +594,11 @@ class ChunkPlanner:
             last_feedback=last_feedback, reflection_hint=reflection_hint,
             detect_cli_planner_fn=detect_cli_planner,
             prune_prefix_messages_fn=prune_prefix_messages,
-            turn1_checklist=_TURN1_STRATEGY_CHECKLIST,
+            turn1_checklist=(
+                __import__("seatbox.prompt_profiles_arena", fromlist=["TURN1_STRATEGY_CHECKLIST"]).TURN1_STRATEGY_CHECKLIST
+                if self.prompt_profile == "realtime-bench"
+                else ""
+            ),
         )
 
     async def execute(
@@ -859,6 +866,8 @@ class ChunkPlanner:
                         consecutive_empty_turns += 1
                         total_empty_turns += 1
                         self._empty_retry_level = consecutive_empty_turns
+                        reflect_triggers += 1
+                        _drop_last_empty_turn(conv_messages)
                         _sync_telemetry()
                         if consecutive_empty_turns >= self.max_consecutive_empty_turns:
                             err_msg = (
@@ -893,6 +902,10 @@ class ChunkPlanner:
                                 effect_warnings=all_warnings,
                                 profile=self.profile,
                             )
+                        pending_reflect = (
+                            "Previous turn had invalid action fields. Return valid JSON steps "
+                            "with numeric coordinates and required parameters."
+                        )
                     last_feedback = "Invalid action fields. Check numeric types and required parameters."
                     continue
                 all_planned.extend(s for s in raw_steps if isinstance(s, dict))
@@ -1244,3 +1257,16 @@ class ChunkPlanner:
             if own_http:
                 self.actor._http_client = None
                 await http.aclose()
+
+
+def __getattr__(name: str) -> Any:
+    # Lazily expose legacy Arena prompt constants so importing chunk_planner never loads Arena prompts.
+    if name == "_TURN1_STRATEGY_CHECKLIST":
+        from .prompt_profiles_arena import TURN1_STRATEGY_CHECKLIST
+
+        return TURN1_STRATEGY_CHECKLIST
+    if name in ("LIVE_PROMPT", "REACTION_PROMPT"):
+        from . import prompt_profiles_arena
+
+        return getattr(prompt_profiles_arena, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

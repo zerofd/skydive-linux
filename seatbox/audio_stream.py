@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ try:
 except ImportError:
     np = None  # type: ignore[assignment]
 
+_log = logging.getLogger(__name__)
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_]+")
 _SAMPLE_RATE = 16000
 _CHUNK_SAMPLES = 320  # 20 ms @ 16 kHz
@@ -47,7 +49,7 @@ def _get_whisper_model(model_name: str, device: str, compute_type: str) -> Any:
 
         try:
             model = WhisperModel(model_name, device=device, compute_type=compute_type, local_files_only=True)
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError):
             model = WhisperModel(model_name, device=device, compute_type=compute_type)
         _SHARED_MODELS[key] = model
         return model
@@ -216,7 +218,7 @@ class SeatAudioTranscriber:
                         else:
                             try:
                                 fut = asyncio.run_coroutine_threadsafe(res, target_loop)
-                            except Exception:
+                            except (RuntimeError, ValueError, TypeError):
                                 res.close()
                                 self._record_subscriber_error()
                                 continue
@@ -224,14 +226,16 @@ class SeatAudioTranscriber:
                             def _on_fut_done(f: Any) -> None:
                                 try:
                                     f.result()
-                                except Exception:
+                                except Exception as exc:
+                                    _log.debug("PCM subscriber callback failed in _dispatch_pcm._on_fut_done: %s", exc)
                                     self._record_subscriber_error()
 
                             fut.add_done_callback(_on_fut_done)
                     else:
                         res.close()
                         self._record_subscriber_error()
-            except Exception:
+            except Exception as exc:
+                _log.debug("PCM subscriber callback failed in _dispatch_pcm: %s", exc)
                 self._record_subscriber_error()
 
     def _reset_ingest_state(self) -> None:
@@ -285,7 +289,7 @@ class SeatAudioTranscriber:
             ).strip()
             self._module_id = out
             self.graph.check(self.sink_name)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, subprocess.SubprocessError) as exc:
             self.close()
             return {"ok": False, "error": f"null_sink_failed:{exc}"}
 
@@ -304,7 +308,7 @@ class SeatAudioTranscriber:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
             self.close()
             return {"ok": False, "error": f"parec_failed:{exc}"}
 
@@ -461,7 +465,8 @@ class SeatAudioTranscriber:
                 elif not partial:
                     with self._buf_lock:
                         self._partial_line = None
-            except Exception:
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError, ImportError, AttributeError) as exc:
+                _log.debug("audio decode failed in _decode_loop: %s", exc)
                 self.decode_errors += 1
 
     def recent_events(self, *, window_s: float = 90.0) -> list[tuple[float, float, str]]:
@@ -665,10 +670,10 @@ class SeatAudioTranscriber:
             self._pending.clear()
             self._ready.notify_all()
         if self._proc is not None:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
                 self._proc.terminate()
                 self._proc.wait(timeout=1.5)
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(OSError):
                 if self._proc.poll() is None:
                     self._proc.kill()
             self._proc = None
@@ -679,7 +684,7 @@ class SeatAudioTranscriber:
             self._decoder.join(timeout=3.0)
             self._decoder = None
         if self._module_id and self.graph.env.get("PULSE_SERVER"):
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
                     ["pactl", "unload-module", self._module_id],
                     env={**os.environ, **self.graph.env},

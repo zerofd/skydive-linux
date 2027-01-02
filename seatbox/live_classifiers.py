@@ -19,10 +19,32 @@ try:
 except ImportError:
     np = None  # type: ignore[assignment]
 
+_IMAGE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, TypeError, SyntaxError)
 try:
     from PIL import Image
 except ImportError:
     Image = None  # type: ignore[assignment]
+else:
+    _IMAGE_ERRORS = (*_IMAGE_ERRORS, Image.DecompressionBombError)
+_SCHEDULE_GRID_ERRORS: tuple[type[Exception], ...] = (*_IMAGE_ERRORS, IndexError)
+
+_WS_ERRORS: tuple[type[Exception], ...] = (OSError, TimeoutError, RuntimeError, ValueError, TypeError, ImportError)
+try:
+    from websockets.exceptions import WebSocketException as _WebSocketException
+except ImportError:
+    pass
+else:
+    _WS_ERRORS = (_WebSocketException, *_WS_ERRORS)
+_WS_CLASSIFY_ERRORS: tuple[type[Exception], ...] = (*_WS_ERRORS, KeyError, AttributeError)
+
+_HTTP_ERRORS: tuple[type[Exception], ...] = (OSError, TimeoutError, RuntimeError, ValueError, TypeError, ImportError)
+try:
+    import httpx as _httpx
+except ImportError:
+    pass
+else:
+    _HTTP_ERRORS = (_httpx.HTTPError, *_HTTP_ERRORS)
+_HTTP_CLASSIFY_ERRORS: tuple[type[Exception], ...] = (*_HTTP_ERRORS, KeyError, IndexError, AttributeError)
 
 _log = logging.getLogger(__name__)
 
@@ -50,7 +72,7 @@ def _resize_jpeg_if_needed(jpeg_bytes: bytes, *, max_width: int, quality: int) -
         buf = io.BytesIO()
         resized.save(buf, format="JPEG", quality=max(10, min(95, int(quality))))
         return buf.getvalue()
-    except Exception as exc:
+    except _IMAGE_ERRORS as exc:
         _log.debug("ignored fallback error in live_classifiers._resize_jpeg_if_needed: %s", exc)
         return jpeg_bytes
 
@@ -84,7 +106,7 @@ def _crop_jpeg_to_region(
         buf = io.BytesIO()
         cropped.save(buf, format="JPEG", quality=max(10, min(95, int(quality))))
         return buf.getvalue()
-    except Exception as exc:
+    except _IMAGE_ERRORS as exc:
         _log.debug("ignored fallback error in live_classifiers._crop_jpeg_to_region: %s", exc)
         return None
 
@@ -146,7 +168,7 @@ def _downsample_for_motion(rgb: Any | None, jpeg_bytes: bytes) -> Any | None:
             with Image.open(io.BytesIO(jpeg_bytes)) as im:
                 tiny = im.convert("RGB").resize((64, 48), Image.Resampling.BILINEAR)
                 return np.asarray(tiny, dtype=np.uint8)
-        except Exception as exc:
+        except _IMAGE_ERRORS as exc:
             _log.debug("ignored fallback error in live_classifiers._downsample_for_motion: %s", exc)
             return None
     return None
@@ -175,7 +197,7 @@ def _looks_like_schedule_grid(jpeg: bytes) -> bool:
         hdr_blue = int(np.count_nonzero((hb > 205) & ((hb - hr) > 60))) > 2200
         hdr_pink = int(np.count_nonzero((hr > 205) & (hb > 130) & (hg < 155))) > 2200
         return (int(hdr_amber) + int(hdr_blue) + int(hdr_pink)) >= 2
-    except Exception as exc:
+    except _SCHEDULE_GRID_ERRORS as exc:
         _log.debug("ignored fallback error in live_classifiers._looks_like_schedule_grid: %s", exc)
         return False
 
@@ -239,7 +261,7 @@ class _GeminiLiveCueClassifier:
         try:
             await ws.send(json.dumps(setup))
             await asyncio.wait_for(ws.recv(), timeout=5.0)
-        except Exception:
+        except _WS_ERRORS:
             await _close_ws_bounded(ws, timeout=0.8)
             raise
         self._ws = ws
@@ -284,7 +306,7 @@ class _GeminiLiveCueClassifier:
                                 fc = fcs[0]
                                 raw_args = fc.get("args")
                                 args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
-                                with contextlib.suppress(Exception):
+                                with contextlib.suppress(*_WS_ERRORS):
                                     await ws.send(
                                         json.dumps(
                                             {
@@ -303,7 +325,8 @@ class _GeminiLiveCueClassifier:
                                     )
                                 return {"seen": str(args.get("seen") or ""), "key": str(args.get("key") or "")}
                     return None
-                except Exception:
+                except _WS_CLASSIFY_ERRORS as exc:
+                    _log.debug("Gemini Live cue classify failed in _GeminiLiveCueClassifier.classify: %s", exc)
                     await self.close()
                     if attempt == 1:
                         return None
@@ -417,15 +440,15 @@ class _OpenAICompatCueClassifier:
                 if mk:
                     return {"seen": txt[:24], "key": mk.group(1)}
                 return None
-            except Exception as exc:
-                logging.getLogger(__name__).debug("Cue classifier call failed (%s): %s", self._endpoint, exc)
+            except _HTTP_CLASSIFY_ERRORS as exc:
+                _log.debug("Cue classifier call failed (%s): %s", self._endpoint, exc)
                 return None
 
     async def close(self) -> None:
         client = self._client
         self._client = None
         if client is not None:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(*_HTTP_ERRORS):
                 await client.aclose()
 
 
