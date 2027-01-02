@@ -13,6 +13,10 @@ jobs:
   unit-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -37,11 +41,20 @@ jobs:
           printf '%s\n' "$asan_out"
           ! printf '%s\n' "$asan_out" | grep -qE "AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|runtime error:"
           test "$asan_rc" -eq 0 -o "$asan_rc" -eq 1
+          if [ -x native/seatbox_overlay_asan ]; then
+            set +e
+            ov_asan_out=$(./native/seatbox_overlay_asan </dev/null 2>&1)
+            ov_asan_rc=$?
+            set -e
+            printf '%s\n' "$ov_asan_out"
+            ! printf '%s\n' "$ov_asan_out" | grep -qE "AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|runtime error:"
+            test "$ov_asan_rc" -eq 0 -o "$ov_asan_rc" -eq 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Build, inspect, and install the wheel
         run: |
@@ -49,10 +62,13 @@ jobs:
           python -m build --wheel --outdir /tmp/dist
           WHEEL=$(ls /tmp/dist/seatbox-*.whl | head -n 1)
           python -c "import zipfile, sys; names=zipfile.ZipFile(sys.argv[1]).namelist(); assert 'seatbox/locales/commands.json' in names, names; assert not any(n.startswith(('tests/','native/')) for n in names), names; print('wheel OK:', len(names), 'entries')" "$WHEEL"
-          python -m pip install "${WHEEL}[all]" pytest pytest-asyncio ruff setuptools
+          python -m pip install "${WHEEL}[all,dev]" setuptools
 
       - name: Lint with Ruff
         run: ruff check seatbox tests scripts bench_models.py bench_screenspot.py bench_latency.py bench_click.py bench_rl_scorecard.py benchmarks
+
+      - name: Static type check with Mypy
+        run: mypy seatbox
 
       - name: Verify CLI, wheel imports, and installer syntax outside checkout
         run: |
@@ -60,8 +76,40 @@ jobs:
           ./scripts/install-linux.sh --dry-run >/dev/null
           (cd /tmp && seatbox --help >/dev/null && python -c "import pathlib, seatbox, seatbox.mcp_server, seatbox.server, seatbox.instant_commands as ic; p = pathlib.Path(seatbox.__file__).resolve(); assert 'site-packages' in p.parts, p; assert ic._LOCALE_SHORTCUTS, 'locales missing'; print('wheel version:', seatbox.__version__, 'from', p)")
 
-      - name: Run display-free unit test suite
-        run: pytest -q -m "not integration"
+      - name: Run display-free unit test suite (against installed wheel)
+        run: |
+          # Clear pyproject.toml's pythonpath=["."] and keep repo root after site-packages so
+          # seatbox always imports from the installed wheel while test-only repo modules
+          # (benchmarks/, scripts/, bench_*.py) remain importable.
+          PYTHONPATH="" python -c '
+          import pathlib, sys, pytest
+          repo = str(pathlib.Path.cwd())
+          sys.path[:] = [p for p in sys.path if p not in ("", repo)]
+          import seatbox
+          p = pathlib.Path(seatbox.__file__).resolve()
+          assert "site-packages" in p.parts, f"Expected wheel in site-packages, got {p}"
+          print("Testing installed wheel:", p)
+          sys.path.append(repo)
+          raise SystemExit(
+              pytest.main([
+                  "-o", "pythonpath=",
+                  "-q",
+                  "-m", "not integration",
+                  "--timeout=60",
+                  "--cov=seatbox",
+                  "--cov-fail-under=50",
+                  "--cov-report=term-missing:skip-covered",
+                  "--cov-report=xml:coverage.xml",
+              ])
+          )
+          '
+
+      - name: Upload coverage report
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
 
   integration-sway:
     runs-on: ubuntu-24.04
@@ -80,13 +128,16 @@ jobs:
             python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 python3-venv \
             libreoffice-calc libreoffice-writer
 
-      - name: Build native Wayland daemon
-        run: make -C native -j4 all
+      - name: Build native Wayland daemon and ASan overlay
+        run: make -C native clean && make -C native -j4 all && make -C native asan
 
       - name: Install Python dependencies and Chromium
         run: |
+          python3 -m pip install --upgrade pip build
+          python3 -m build --wheel --outdir /tmp/sway-dist
+          WHEEL=$(ls /tmp/sway-dist/seatbox-*.whl | head -n 1)
           python3 -m venv --system-site-packages .venv
-          .venv/bin/python -m pip install -e '.[all]' pytest pytest-asyncio
+          .venv/bin/python -m pip install "${WHEEL}[all,dev]"
           .venv/bin/python -m playwright install --with-deps chromium
           browser=$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright
           with sync_playwright() as playwright:
@@ -120,9 +171,33 @@ jobs:
               cat "$runtime_dir/sway.log" >&2
               exit 1
             fi
-            dbus-run-session -- .venv/bin/python -m pytest -q -rs -m integration
+            dbus-run-session -- .venv/bin/python -m pytest -q -rs -m integration --timeout=60
             if [[ $1 == 1280x720 ]]; then
               dbus-run-session -- .venv/bin/python bench_latency.py -n 15 --diff --json
+              if [[ -x native/seatbox_overlay_asan ]]; then
+                dbus-run-session -- python3 -c '
+                import os, subprocess, tempfile
+                with tempfile.NamedTemporaryFile("w", delete=False) as sf:
+                    sf.write("leak:libfontconfig\n")
+                    supp = sf.name
+                try:
+                    env = dict(os.environ, LSAN_OPTIONS=f"suppressions={supp}")
+                    ov = subprocess.Popen(["./native/seatbox_overlay_asan"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+                    ready = ov.stdout.readline().strip()
+                    assert ready.startswith("READY"), ready
+                    ov.stdin.write("STATUS error smoke\nHIDE\nSHOW\n" + ("X" * 70000) + "\nQUIT\n")
+                    ov.stdin.flush()
+                    replies = [ov.stdout.readline().strip() for _ in range(3)]
+                    rc = ov.wait(timeout=5)
+                    err = ov.stderr.read()
+                    assert replies == ["OK HIDE", "OK SHOW", "ERR LINE_TOO_LONG"], replies
+                    assert rc == 0, (rc, err)
+                    assert not any(k in err for k in ("AddressSanitizer", "LeakSanitizer", "UndefinedBehaviorSanitizer", "runtime error:")), err
+                    print("seatbox_overlay_asan live Sway smoke OK:", ready, replies)
+                finally:
+                    os.unlink(supp)
+                '
+              fi
             fi
           )
           run_suite 1920x1080

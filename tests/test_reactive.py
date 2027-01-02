@@ -396,6 +396,7 @@ async def test_watch_cue_bars_ignores_sepia_countdown_leader():
 
 
 async def test_bridge_gaps_draws_flat_bridge_across_unbridged_gap():
+    pytest.importorskip("cv2")
     im = Image.new("RGB", (640, 400), (22, 24, 52))
     dr = ImageDraw.Draw(im)
     # Two bright cool-toned ice platforms with an open dark gap x=220..360
@@ -419,6 +420,7 @@ async def test_bridge_gaps_draws_flat_bridge_across_unbridged_gap():
 
 
 async def test_bridge_gaps_gradient_upslope_banks():
+    pytest.importorskip("cv2")
     im = Image.new("RGB", (640, 400), (48, 52, 92))
     dr = ImageDraw.Draw(im)
     # Left bank lower (top=292), right bank higher (top=254) with realistic vertical cyan gradient
@@ -448,6 +450,7 @@ async def test_bridge_gaps_gradient_upslope_banks():
 
 
 async def test_sort_topview_picks_lifts_and_drops_into_bin():
+    pytest.importorskip("cv2")
     # Build synthetic 640x400 frame with neutral right-side orthographic top view,
     # dark horizontal track, 3 bin letter clusters, red item, green lock crosshair,
     # and a red rule dot below the panel.

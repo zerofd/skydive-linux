@@ -371,7 +371,8 @@ def build_default_task_catalog() -> dict[str, RLTaskSpec]:
             with tarfile.open(arc, "r:gz") as tf:
                 names = [m.name.lstrip("./") for m in tf.getmembers()]
                 target = next((m for m in tf.getmembers() if m.name.endswith("service.toml")), None)
-                body = tf.extractfile(target).read().decode("utf-8") if target else ""
+                extracted = tf.extractfile(target) if target else None
+                body = extracted.read().decode("utf-8") if extracted is not None else ""
         except Exception as exc:
             return RLVerifyResult("RL-06", False, 0.0, str(exc), failure_category="oracle_mismatch")
         ok = 'mode = "strict"' in body and any("service.toml" in n for n in names)

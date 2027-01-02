@@ -1,0 +1,80 @@
+"""Shared HTTP/provider retry, Retry-After parsing, and cooldown helpers."""
+from __future__ import annotations
+
+import email.utils
+import math
+import random
+import re
+from datetime import datetime, timezone
+
+DEFAULT_COOLDOWN_MIN_S = 8.0
+DEFAULT_COOLDOWN_MAX_S = 30.0
+DEFAULT_COOLDOWN_FALLBACK_S = 12.0
+DEFAULT_WAIT_MIN_S = 0.5
+DEFAULT_WAIT_MAX_S = 15.0
+
+_RATE_LIMIT_STATUS_RE = re.compile(r"\b(?:http\s*429|status(?:\s+code)?\s*[:=]?\s*429|error\s*429)\b")
+
+
+def parse_retry_after(header_value: str | None) -> float | None:
+    """Parse HTTP Retry-After header as delta-seconds or RFC 7231 HTTP-date."""
+    raw = str(header_value or "").strip()
+    if not raw:
+        return None
+    try:
+        secs = float(raw)
+        if secs < 0 or not math.isfinite(secs):
+            return None
+        return secs
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def jittered_backoff(base_s: float, *, low: float = 0.75, high: float = 1.25) -> float:
+    """Apply bounded uniform multiplicative jitter to a backoff delay."""
+    return max(0.0, float(base_s) * random.uniform(low, high))
+
+
+def clamp_rate_limit_cooldown(parsed_retry_after: float | None) -> float:
+    """Compute a bounded model cooldown duration in seconds after HTTP 429."""
+    if parsed_retry_after is not None:
+        return min(DEFAULT_COOLDOWN_MAX_S, max(DEFAULT_COOLDOWN_MIN_S, parsed_retry_after))
+    return DEFAULT_COOLDOWN_FALLBACK_S
+
+
+def compute_rate_limit_wait(
+    parsed_retry_after: float | None,
+    attempt_idx: int,
+    *,
+    base_s: float = 1.5,
+    max_s: float = DEFAULT_WAIT_MAX_S,
+) -> float:
+    """Compute bounded jittered retry wait duration from Retry-After or exponential backoff."""
+    if parsed_retry_after is not None:
+        return min(max_s, max(DEFAULT_WAIT_MIN_S, jittered_backoff(parsed_retry_after, low=1.0, high=1.15)))
+    return min(10.0, jittered_backoff(base_s * (2 ** max(0, attempt_idx))))
+
+
+def extract_rate_limit_retry_after(exc: BaseException) -> tuple[bool, float | None]:
+    """Detect HTTP 429 / rate-limit errors and extract optional Retry-After delay."""
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    headers = getattr(resp, "headers", None)
+    retry_after_hdr = None
+    if headers is not None and hasattr(headers, "get"):
+        retry_after_hdr = headers.get("retry-after") or headers.get("Retry-After")
+    if status == 429:
+        return True, parse_retry_after(retry_after_hdr)
+    msg = str(exc).lower()
+    if _RATE_LIMIT_STATUS_RE.search(msg) or any(
+        tok in msg for tok in ("rate limit", "rate_limit", "too many requests")
+    ):
+        return True, parse_retry_after(retry_after_hdr)
+    return False, None

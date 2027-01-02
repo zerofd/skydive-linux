@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .fs_safety import atomic_write_text
 from .privacy_mask import redact_sensitive_text
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]{2,}")
@@ -425,13 +426,11 @@ class AppMemoryStore:
             mem_lines.append("")
 
         mem_path = target / "memory.md"
-        mem_path.write_text("\n".join(mem_lines).rstrip() + "\n", encoding="utf-8")
-        mem_path.chmod(0o600)
+        atomic_write_text(mem_path, "\n".join(mem_lines).rstrip() + "\n", encoding="utf-8", mode=0o600)
 
         scratch_path = target / "scratchpad.md"
         if not scratch_path.exists():
-            scratch_path.write_text("# Seatbox Scratchpad\n\n_No entries yet._\n", encoding="utf-8")
-            scratch_path.chmod(0o600)
+            atomic_write_text(scratch_path, "# Seatbox Scratchpad\n\n_No entries yet._\n", encoding="utf-8", mode=0o600)
 
         return {"memory_md": str(mem_path), "scratchpad_md": str(scratch_path), "count": str(len(facts))}
 

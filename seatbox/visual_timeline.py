@@ -132,7 +132,7 @@ def image_tiles(rgb: Any) -> list[Tile]:
         if not 0.28 < tw / th < 3.6 or cv2.contourArea(contour) < 0.88 * tw * th:
             continue
         candidates.append((x, y, tw, th))
-    result = []
+    result: list[Tile] = []
     for x, y, tw, th in sorted(candidates, key=lambda c: -c[2] * c[3])[:128]:
         if any(
             abs(x + tw / 2 - a.center[0] * scale) < tw * 0.12
@@ -146,7 +146,12 @@ def image_tiles(rgb: Any) -> list[Tile]:
         sample = cv2.resize(interior, (40, 30), interpolation=cv2.INTER_AREA).astype(np.float32)
         if float(sample.std(axis=(0, 1)).mean()) < 11.0:
             continue
-        result.append(Tile(tuple(round(v / scale) for v in (x, y, tw, th)), sample))
+        result.append(
+            Tile(
+                (round(x / scale), round(y / scale), round(tw / scale), round(th / scale)),
+                sample,
+            )
+        )
     return result
 
 

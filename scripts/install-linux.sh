@@ -3,10 +3,11 @@ set -euo pipefail
 
 # Installs seatbox (native seatbox_wl daemon + Python venv + desktop launcher).
 # Usage:
-#   ./scripts/install-linux.sh [--dry-run] [--prefix DIR] [--voice] [--hyprland-bind] [--verify-sums FILE]
+#   ./scripts/install-linux.sh [--dry-run] [--prefix DIR] [--voice] [--with-dev] [--hyprland-bind] [--verify-sums FILE]
 
 DRY_RUN=0
 INSTALL_VOICE=0
+INSTALL_DEV=0
 HYPRLAND_BIND=0
 VERIFY_SUMS=""
 PREFIX="${XDG_DATA_HOME:-$HOME/.local/share}/seatbox"
@@ -18,6 +19,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --voice) INSTALL_VOICE=1; shift ;;
+    --with-dev) INSTALL_DEV=1; shift ;;
     --hyprland-bind) HYPRLAND_BIND=1; shift ;;
     --verify-sums)
       if [[ $# -lt 2 || -z "$2" ]]; then
@@ -43,7 +45,12 @@ done
 
 run() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[dry-run] %s\n' "$*"
+    printf '[dry-run]'
+    local arg
+    for arg in "$@"; do
+      printf ' %q' "$arg"
+    done
+    printf '\n'
   else
     "$@"
   fi
@@ -51,8 +58,8 @@ run() {
 
 verify_checksum_manifest() {
   local manifest="$1"
-  if [[ ! -f "$manifest" ]]; then
-    echo "Checksum manifest not found: $manifest" >&2
+  if [[ -L "$manifest" || ! -f "$manifest" ]]; then
+    echo "Checksum manifest not found or is a symlink: $manifest" >&2
     exit 1
   fi
   local manifest_dir count=0
@@ -64,10 +71,22 @@ verify_checksum_manifest() {
       exit 1
     fi
     local rel="${BASH_REMATCH[1]}"
-    if [[ "$rel" == /* || "$rel" == *".."* ]]; then
+    if [[ "$rel" == /* || "$rel" =~ (^|/)\.\.(/|$) ]]; then
       echo "Unsafe path in SHA256SUMS manifest: $rel" >&2
       exit 1
     fi
+    local walk="$manifest_dir"
+    local seg=""
+    local -a segs=()
+    IFS='/' read -r -a segs <<< "$rel"
+    for seg in "${segs[@]}"; do
+      [[ -z "$seg" || "$seg" == "." ]] && continue
+      walk="${walk}/${seg}"
+      if [[ -L "$walk" ]]; then
+        echo "Unsafe symlink path in SHA256SUMS manifest: $rel" >&2
+        exit 1
+      fi
+    done
     count=$((count + 1))
   done < "$manifest"
   if [[ "$count" -eq 0 ]]; then
@@ -76,7 +95,7 @@ verify_checksum_manifest() {
   fi
   echo "Verifying $count SHA-256 entries in $manifest..."
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "[dry-run] (cd $manifest_dir && sha256sum -c --strict $(basename "$manifest"))"
+    printf '[dry-run] (cd %q && sha256sum -c --strict %q)\n' "$manifest_dir" "$(basename "$manifest")"
   else
     command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum not found" >&2; exit 1; }
     (cd "$manifest_dir" && sha256sum -c --strict "$(basename "$manifest")")
@@ -123,12 +142,15 @@ if [[ "$INSTALL_VOICE" -eq 1 ]]; then
 fi
 run "$PREFIX/venv/bin/pip" install --upgrade pip
 run "$PREFIX/venv/bin/pip" install -e "${REPO_ROOT}[${extras}]"
+if [[ "$INSTALL_DEV" -eq 1 ]]; then
+  run "$PREFIX/venv/bin/pip" install pytest pytest-asyncio ruff
+fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "[dry-run] ln -sf $REPO_ROOT/native/seatbox_wl $BIN_DIR/seatbox_wl"
-  echo "[dry-run] ln -sf $REPO_ROOT/native/seatbox_overlay $BIN_DIR/seatbox_overlay (if built)"
-  echo "[dry-run] ln -sf $PREFIX/venv/bin/seatbox $BIN_DIR/seatbox"
-  echo "[dry-run] write $APP_DIR/seatbox.desktop"
+  printf '[dry-run] ln -sf %q %q\n' "$REPO_ROOT/native/seatbox_wl" "$BIN_DIR/seatbox_wl"
+  printf '[dry-run] ln -sf %q %q (if built)\n' "$REPO_ROOT/native/seatbox_overlay" "$BIN_DIR/seatbox_overlay"
+  printf '[dry-run] ln -sf %q %q\n' "$PREFIX/venv/bin/seatbox" "$BIN_DIR/seatbox"
+  printf '[dry-run] write %q\n' "$APP_DIR/seatbox.desktop"
 else
   ln -sf "$REPO_ROOT/native/seatbox_wl" "$BIN_DIR/seatbox_wl"
   if [[ -x "$REPO_ROOT/native/seatbox_overlay" ]]; then

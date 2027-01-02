@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import sys
 from pathlib import Path
 from typing import Any
+
+from .fs_safety import atomic_write_text
 
 SUPPORTED_HOSTS: tuple[str, ...] = ("claude-code", "codex", "opencode", "cursor", "antigravity")
 
@@ -79,10 +80,7 @@ def connect_host(
         existing = target.read_text(encoding="utf-8") if target.is_file() else ""
         merged_txt = _merge_toml_mcp_block(existing, str(snippet))
         if not dry_run:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            tmp.write_text(merged_txt, encoding="utf-8")
-            os.replace(tmp, target)
+            atomic_write_text(target, merged_txt, encoding="utf-8", mode=0o600)
         return {
             "ok": True,
             "host": host,
@@ -108,10 +106,7 @@ def connect_host(
     section["seatbox"] = snippet
     rendered = json.dumps(data, indent=2) + "\n"
     if not dry_run:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        tmp.write_text(rendered, encoding="utf-8")
-        os.replace(tmp, target)
+        atomic_write_text(target, rendered, encoding="utf-8", mode=0o600)
     return {
         "ok": True,
         "host": host,

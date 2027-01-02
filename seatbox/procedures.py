@@ -10,8 +10,10 @@ from typing import Any
 
 from .contracts import CONTRACT_VERSION
 from .executor import DesktopExecutor
+from .fs_safety import atomic_write_text
 from .input_guard import UserInputConflict
 from .router import ActionContext, ActionRouter
+from .safety_guard import is_safe_open_url
 from .timing import monotonic_ms
 
 _FORBIDDEN_COORD_KEYS = frozenset({"x", "y", "from", "to", "from_x", "from_y", "to_x", "to_y"})
@@ -111,8 +113,15 @@ def validate_procedure(proc: Procedure) -> tuple[bool, str]:
             return False, f"step {idx}: {atype} requires param_key"
         if atype == "select_option" and not step.param_key and "option" not in keys and "index" not in keys:
             return False, f"step {idx}: select_option requires param_key, option, or index"
-        if atype == "navigate" and not step.param_key and not step.target and "url" not in keys:
-            return False, f"step {idx}: navigate requires param_key or url"
+        if atype == "navigate":
+            if not step.param_key and not step.target and "url" not in keys:
+                return False, f"step {idx}: navigate requires param_key or url"
+            static_url = str(step.extra.get("url") or "").strip()
+            if static_url and not is_safe_open_url(static_url):
+                return False, f"step {idx}: navigate url is unsafe"
+            target_url = str(step.target or "").strip()
+            if target_url and not is_safe_open_url(target_url):
+                return False, f"step {idx}: navigate target url is unsafe"
     return True, ""
 
 
@@ -134,10 +143,7 @@ class ProcedureStore:
             raise ValueError(f"invalid procedure: {err}")
         data = self._load_all()
         data[proc.name] = asdict(proc)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        atomic_write_text(self.path, json.dumps(data, indent=2), encoding="utf-8", mode=0o600)
 
     def get(self, name: str) -> Procedure | None:
         raw = self._load_all().get(name)
@@ -150,10 +156,7 @@ class ProcedureStore:
         if name not in data:
             return False
         data.pop(name, None)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        atomic_write_text(self.path, json.dumps(data, indent=2), encoding="utf-8", mode=0o600)
         return True
 
     def list_names(self) -> list[str]:
@@ -204,7 +207,8 @@ def _build_step_command(step: ProcedureStep, params: dict[str, Any]) -> tuple[di
     cmd: dict[str, Any] = {"type": atype, **step.extra}
     if step.target:
         if atype == "navigate":
-            cmd["url"] = step.target
+            if not str(cmd.get("url") or "").strip():
+                cmd["url"] = step.target
         else:
             cmd["target"] = step.target
     if step.predicate:

@@ -3,10 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# Must stay strictly above native/seatbox_overlay.c's 1000 ms bounded_roundtrip().
+DEFAULT_ACK_TIMEOUT_S = 2.5
 
 
 def resolve_overlay_binary() -> str | None:
@@ -26,9 +32,16 @@ def _clean_text(text: str, max_len: int = 120) -> str:
 class OverlayClient:
     """Drives `native/seatbox_overlay` over stdin/stdout with <1 ms self-masking (`HIDE`/`SHOW`)."""
 
-    def __init__(self, binary: str | None = None, *, env: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        binary: str | None = None,
+        *,
+        env: dict[str, str] | None = None,
+        ack_timeout: float = DEFAULT_ACK_TIMEOUT_S,
+    ) -> None:
         self.binary = binary or resolve_overlay_binary()
         self.env = dict(env) if env is not None else dict(os.environ)
+        self.ack_timeout = max(0.05, float(ack_timeout))
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._mask_lock = asyncio.Lock()
@@ -72,15 +85,74 @@ class OverlayClient:
         self._mask_depth = 0
         return True
 
-    async def _send(self, cmd: str, *, wait_ack: bool = False) -> None:
-        if not self.running or self._proc is None or self._proc.stdin is None:
+    async def _reset_proc(self) -> None:
+        """Kill and detach a desynced/dead overlay process without mutating visibility state."""
+        proc = self._proc
+        self._proc = None
+        if proc is None:
             return
+        with contextlib.suppress(Exception):
+            if proc.stdin is not None and not proc.stdin.is_closing():
+                proc.stdin.close()
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=0.5)
+
+    async def _send(self, cmd: str, *, wait_ack: bool = False) -> bool:
+        if not self.running or self._proc is None or self._proc.stdin is None:
+            return False
         async with self._lock:
-            self._proc.stdin.write((cmd + "\n").encode("utf-8"))
-            await self._proc.stdin.drain()
-            if wait_ack and self._proc.stdout is not None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._proc.stdout.readline(), timeout=1.0)
+            proc = self._proc
+            if proc is None or proc.returncode is not None or proc.stdin is None:
+                return False
+            try:
+                proc.stdin.write((cmd + "\n").encode("utf-8"))
+                await proc.stdin.drain()
+            except OSError as exc:
+                logger.warning("seatbox overlay write failed for %r (%s); resetting process", cmd, exc)
+                await self._reset_proc()
+                return False
+            if wait_ack:
+                if proc.stdout is None:
+                    logger.warning("seatbox overlay missing stdout for %r ACK; resetting process", cmd)
+                    await self._reset_proc()
+                    return False
+                try:
+                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=self.ack_timeout)
+                except TimeoutError:
+                    logger.warning(
+                        "seatbox overlay ACK timeout (%.2fs) for %r; resetting process",
+                        self.ack_timeout,
+                        cmd,
+                    )
+                    await self._reset_proc()
+                    return False
+                except OSError as exc:
+                    logger.warning("seatbox overlay ACK read failed for %r (%s); resetting process", cmd, exc)
+                    await self._reset_proc()
+                    return False
+                if not line:
+                    logger.warning("seatbox overlay EOF waiting for %r ACK; resetting process", cmd)
+                    await self._reset_proc()
+                    return False
+                text = line.decode("utf-8", errors="replace").strip()
+                verb = cmd.split(maxsplit=1)[0] if cmd.strip() else ""
+                expected_ok = f"OK {verb}" if verb else "OK"
+                matched = text == expected_ok or (
+                    verb not in ("HIDE", "SHOW") and (text == "OK" or text.startswith("OK "))
+                )
+                if not matched:
+                    logger.warning(
+                        "seatbox overlay unexpected ACK %r for %r (expected %r); resetting process",
+                        text,
+                        cmd,
+                        expected_ok,
+                    )
+                    await self._reset_proc()
+                    return False
+            return True
 
     async def cursor(self, x: float, y: float) -> None:
         await self._send(f"CURSOR {int(round(x))} {int(round(y))}")
@@ -164,23 +236,30 @@ class OverlayClient:
         await self._send("CLEAR_RINGS")
 
     async def status(self, state: str, text: str) -> None:
-        st = state if state in ("working", "review", "paused", "done") else "working"
+        st = state if state in ("working", "review", "paused", "done", "error") else "working"
         await self._send(f"STATUS {st} {_clean_text(text, 96)}")
 
     async def hide(self) -> None:
         """Self-mask the overlay before screen capture so the VLM never sees its own annotations."""
         async with self._mask_lock:
-            self._explicit_hidden = True
+            prev_explicit = self._explicit_hidden
             if not self._hidden:
-                await self._send("HIDE", wait_ack=True)
-                self._hidden = True
+                ok = await self._send("HIDE", wait_ack=True)
+                if ok is not False:
+                    self._hidden = True
+                    self._explicit_hidden = True
+                else:
+                    self._explicit_hidden = prev_explicit
+            else:
+                self._explicit_hidden = True
 
     async def show(self) -> None:
         async with self._mask_lock:
             self._explicit_hidden = False
             if self._mask_depth == 0 and self._hidden:
-                await self._send("SHOW", wait_ack=True)
-                self._hidden = False
+                ok = await self._send("SHOW", wait_ack=True)
+                if ok is not False:
+                    self._hidden = False
 
     async def clear(self) -> None:
         await self._send("CLEAR")
@@ -192,10 +271,14 @@ class OverlayClient:
         async with self._mask_lock:
             if self.running:
                 if self._mask_depth == 0 and not self._hidden:
-                    await self._send("HIDE", wait_ack=True)
-                    self._hidden = True
-                self._mask_depth += 1
-                acquired = True
+                    ok = await self._send("HIDE", wait_ack=True)
+                    if ok is not False:
+                        self._hidden = True
+                        self._mask_depth += 1
+                        acquired = True
+                else:
+                    self._mask_depth += 1
+                    acquired = True
         try:
             yield
         finally:
@@ -203,8 +286,9 @@ class OverlayClient:
                 async with self._mask_lock:
                     self._mask_depth = max(0, self._mask_depth - 1)
                     if self._mask_depth == 0 and not self._explicit_hidden and self._hidden:
-                        await self._send("SHOW", wait_ack=True)
-                        self._hidden = False
+                        ok = await self._send("SHOW", wait_ack=True)
+                        if ok is not False:
+                            self._hidden = False
 
     async def close(self) -> None:
         proc = self._proc

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import os
 import re
+import unicodedata
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -13,13 +15,65 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\x00]")
+_UNTRUSTED_TAG_RE = re.compile(r"<\s*(/?)\s*(untrusted_screen_text)\b([^>]*)(>?)", re.IGNORECASE)
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+
+
+def strip_zero_width(text: str) -> str:
+    """Strip zero-width, soft-hyphen, NUL, and Unicode Cf format obfuscation characters."""
+    if not text:
+        return ""
+    cleaned = _ZERO_WIDTH_RE.sub("", text)
+    if cleaned.isascii():
+        return cleaned
+    return "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
+
+
+def _space_zero_width(text: str) -> str:
+    """Replace zero-width, soft-hyphen, NUL, and Unicode Cf chars with spaces."""
+    if not text:
+        return ""
+    spaced = _ZERO_WIDTH_RE.sub(" ", text)
+    if spaced.isascii():
+        return spaced
+    return "".join(" " if unicodedata.category(ch) == "Cf" else ch for ch in spaced)
+
+
+def neutralize_untrusted_tags(text: str) -> str:
+    """Escape embedded `<untrusted_screen_text>` open/close tags (case, whitespace & ZWSP variants)."""
+    if not text:
+        return ""
+    cleaned = strip_zero_width(text)
+    return _UNTRUSTED_TAG_RE.sub(
+        lambda m: f"&lt;{m.group(1)}{m.group(2)}{m.group(3)}{'&gt;' if m.group(4) else ''}",
+        cleaned,
+    )
+
+
+def wrap_untrusted_screen_text(text: str, *, label: str = "") -> str:
+    """Wrap untrusted screen/window/AX text in delimiters after neutralizing embedded tags."""
+    safe = neutralize_untrusted_tags(str(text or ""))
+    tag = "untrusted_screen_text"
+    if label:
+        safe_lbl = re.sub(r"[^A-Za-z0-9_.:-]", "_", str(label))
+        return f'<{tag} source="{safe_lbl}">{safe}</{tag}>'
+    return f"<{tag}>{safe}</{tag}>"
+
+
 # Irreversible / external-effect UI verbs across English + major non-English UI locales (OpenSky #957).
 DESTRUCTIVE_VERBS_RE = re.compile(
     r"(?:"
     r"\b("
     r"send|post|publish|tweet|reply|submit|deploy|merge|push|force[- ]push|"
-    r"delete|remove|erase\s+(?:all|disk|drive|data|everything|history|device|account|volume|partition|files?)|"
-    r"wipe|format|destroy|drop\s+(?:table|database|schema|index)|purge|reset|factory\s+reset|"
+    r"delete|confirm\s+deletion|remove|empty\s+trash|move\s+to\s+trash|uninstall|overwrite\s+file|approve\s+(?:pr|pull\s+request)|"
+    r"rm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)|"
+    r"erase\s+(?:all|disk|drive|data|everything|history|device|account|volume|partition|files?)|"
+    r"wipe|format|destroy|drop\s+(?:table|database|schema|index)|truncate\s+table|"
+    r"mkfs(?:\.\w+)?|dd\s+if=.*of=/dev/|chmod\s+(?:(?:-[a-z]*r[a-z]*|--recursive)\s+(?:0?777|(?:a|ugo)\+rwx)|(?:0?777|(?:a|ugo)\+rwx)\s+(?:-[a-z]*r[a-z]*|--recursive))|"
+    r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:(?:/\S+/)?env\s+)?(?:/\S+/)?(?:sh|bash|zsh|python3?|perl)\b|"
+    r"shred\b|kill\s+-9\b|shutdown\b|reboot\b|"
+    r"purge|reset|factory\s+reset|"
     r"deactivate|terminate|revoke|grant\s+admin|"
     r"disable\s+(?:firewall|auth|authentication|security|encryption|backup|backups|mfa|2fa)|"
     r"pay|buy|purchase|checkout|place\s+order|confirm\s+order|transfer|wire|withdraw|"
@@ -177,6 +231,95 @@ def is_safe_open_url(url: str | None) -> bool:
     return False
 
 
+def _is_dangerous_hotkey(keys: str | list[str] | None) -> str:
+    """Return a matched label if a hotkey chord is high-impact/destructive."""
+    if not keys:
+        return ""
+    if isinstance(keys, str):
+        parts = [p.strip().lower() for p in re.split(r"[+\s,]+", keys) if p.strip()]
+    else:
+        parts = [str(p).strip().lower() for p in keys if str(p).strip()]
+    if not parts:
+        return ""
+    canon: set[str] = set()
+    for p in parts:
+        if p in ("control", "control_l", "control_r"):
+            canon.add("ctrl")
+        elif p in ("shift_l", "shift_r"):
+            canon.add("shift")
+        elif p in ("alt_l", "alt_r"):
+            canon.add("alt")
+        elif p in ("super_l", "super_r", "meta", "cmd", "command"):
+            canon.add("super")
+        elif p == "del":
+            canon.add("delete")
+        elif p == "return":
+            canon.add("enter")
+        else:
+            canon.add(p)
+    has_mod = bool(canon & {"ctrl", "shift", "alt", "super"})
+    if has_mod and "delete" in canon:
+        return "+".join(sorted(canon))
+    if {"alt", "f4"}.issubset(canon):
+        return "alt+f4"
+    if {"ctrl", "shift", "q"}.issubset(canon) or {"super", "shift", "q"}.issubset(canon):
+        return "+".join(sorted(canon))
+    if {"ctrl", "alt", "backspace"}.issubset(canon):
+        return "alt+backspace+ctrl"
+    if {"ctrl", "q"}.issubset(canon) or {"ctrl", "w"}.issubset(canon) or {"super", "w"}.issubset(canon):
+        return "+".join(sorted(canon))
+    if "enter" in canon and bool(canon & {"ctrl", "super"}):
+        return "+".join(sorted(canon))
+    return ""
+
+
+_SHELL_WRAPPERS = frozenset({"sudo", "env", "command", "exec", "nice", "nohup", "timeout", "stdbuf", "setsid", "time"})
+_SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-C", "--close-from", "-p", "--prompt", "-r", "--role", "-t", "--type"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "exec": frozenset({"-a"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+}
+_TIMEOUT_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+
+
+def _extract_shell_command(text: str) -> tuple[str, str]:
+    """Extract leading executable token and remaining args from typed terminal text."""
+    s = strip_zero_width(str(text or "")).strip()
+    if not s:
+        return "", ""
+    tokens = s.split()
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in _SHELL_WRAPPERS or _ENV_ASSIGN_RE.match(tok):
+            arg_flags = _SHELL_FLAG_WITH_ARG.get(tok, frozenset())
+            i += 1
+            seen_duration = False
+            while i < len(tokens):
+                cur = tokens[i]
+                if cur == "--":
+                    i += 1
+                    break
+                if cur.startswith("-"):
+                    i += 1
+                    if cur in arg_flags and i < len(tokens) and not tokens[i].startswith("-"):
+                        i += 1
+                    continue
+                if tok == "timeout" and not seen_duration and _TIMEOUT_DURATION_RE.match(cur):
+                    seen_duration = True
+                    i += 1
+                    continue
+                break
+            continue
+        break
+    if i >= len(tokens):
+        return tokens[0], " ".join(tokens[1:])
+    return tokens[i], " ".join(tokens[i + 1 :])
+
+
 def is_valid_confidence(value: object) -> bool:
     """Reject booleans, NaN, infinities, and out-of-range values for safety confidence scores."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -222,7 +365,9 @@ class SafetyVerdict:
             payload["approval_required"] = True
             payload["resume_hint"] = (
                 f"Blocked awaiting out-of-band human approval for '{self.action_type}' on "
-                f"'{self.target_label}' (confirm via local Seatbox Review UI / CLI)."
+                f"'{self.target_label}' (headless callers must obtain approval via an in-process "
+                "Seatbox UI such as command_bar/pip_cockpit or an authorized out-of-band host "
+                "controller holding the approval store)."
             )
         return payload
 
@@ -230,10 +375,9 @@ class SafetyVerdict:
 class ApprovalTokenStore:
     """One-time SHA-256 context-bound approval tokens for Review Pause resume.
 
-    Binds approvals to `(action_type, target_label)` plus any supplied execution context
-    (`session_id`, `seat_id`, `app`, `origin`, `tab_id`, `doc_revision`,
-    `observation_generation`, `goal_revision`, `payload_hash`, `expected_effect`).
-    Any material change in the bound context rejects and expires the single-use approval.
+    Binds approvals to `(action_type, target_label)` plus ALL supplied non-empty execution
+    context keys serialized canonically as sorted JSON. Any material change in the bound
+    context rejects and expires the single-use approval.
     """
 
     def __init__(self, ttl_seconds: float = 180.0) -> None:
@@ -245,27 +389,38 @@ class ApprovalTokenStore:
         base = f"{action_type.strip().lower()}::{target_label.strip().lower()}"
         return hashlib.sha256(base.encode("utf-8")).hexdigest()
 
-    @staticmethod
-    def _context_fingerprint(context: dict[str, Any] | None = None) -> str:
+    @classmethod
+    def _canonicalize_value(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            out: dict[str, Any] = {}
+            for k, v in sorted(value.items(), key=lambda kv: str(kv[0]).strip()):
+                if v in (None, ""):
+                    continue
+                canon_v = cls._canonicalize_value(v)
+                if canon_v in (None, "", {}):
+                    continue
+                out[str(k).strip()] = canon_v
+            return out
+        if isinstance(value, (list, tuple)):
+            return [cls._canonicalize_value(v) for v in value]
+        if isinstance(value, (set, frozenset)):
+            items = [cls._canonicalize_value(v) for v in value]
+            return sorted(items, key=lambda x: json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+        if isinstance(value, str):
+            return value.strip().lower()
+        if isinstance(value, (bool, int, float)):
+            return value
+        return str(value).strip().lower()
+
+    @classmethod
+    def _context_fingerprint(cls, context: dict[str, Any] | None = None) -> str:
         if not context:
             return ""
-        bound_keys = (
-            "session_id",
-            "seat_id",
-            "app",
-            "origin",
-            "tab_id",
-            "frame_id",
-            "doc_revision",
-            "observation_generation",
-            "goal_revision",
-            "payload_hash",
-            "expected_effect",
-        )
-        parts = [f"{k}={str(context[k]).strip().lower()}" for k in bound_keys if context.get(k) not in (None, "")]
-        if not parts:
+        canon = cls._canonicalize_value(context)
+        if not canon:
             return ""
-        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+        blob = json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
     @classmethod
     def _fingerprint(
@@ -369,43 +524,116 @@ class ActionSafetyGuard:
         ocr_text: str = "",
         action_type: str = "click",
         context: dict[str, Any] | None = None,
+        active_app: str = "",
+        keys: str | list[str] = "",
+        url: str = "",
+        confidence: object = None,
     ) -> SafetyVerdict:
-        """Inspect all available labels for a pending action in microseconds."""
+        """Inspect all available labels, keys, URLs, app context, and confidence in microseconds."""
         if action_type in ("move", "scroll", "sleep", "wait", "capture"):
             return SafetyVerdict(safe=True, risk_level="safe", action_type=action_type, target_label=target_label)
-        for src, text in (("target", target_label), ("ax", ax_label), ("ocr", ocr_text)):
-            if not text:
-                continue
-            m = self.pattern.search(text)
-            if m:
-                term = (m.group(1) or m.group(2) or m.group(0)).lower()
-                if self.approval_token and self.token_store.consume(
-                    self.approval_token,
-                    action_type,
-                    target_label or text,
-                    context=context,
-                ):
-                    self.approval_token = ""
-                    return SafetyVerdict(
-                        safe=True,
-                        risk_level="safe",
-                        matched_term=term,
-                        source=src,
-                        reason="approved_by_token",
-                        action_type=action_type,
-                        target_label=target_label or text,
-                    )
-                tok = self.token_store.issue(action_type, target_label or text, context=context)
+
+        if confidence is not None and not is_valid_confidence(confidence):
+            return SafetyVerdict(
+                safe=False,
+                risk_level="blocked",
+                matched_term="invalid_confidence",
+                source="confidence",
+                reason="invalid_confidence_score",
+                action_type=action_type,
+                target_label=target_label,
+            )
+
+        if url and not is_safe_open_url(url):
+            return SafetyVerdict(
+                safe=False,
+                risk_level="blocked",
+                matched_term="unsafe_url",
+                source="url",
+                reason="unsafe_url_scheme_or_syntax",
+                action_type=action_type,
+                target_label=url,
+            )
+
+        def _review_or_approve(matched_term: str, source: str, label_out: str, reason: str) -> SafetyVerdict:
+            if self.approval_token and self.token_store.consume(
+                self.approval_token,
+                action_type,
+                label_out,
+                context=context,
+            ):
+                self.approval_token = ""
                 return SafetyVerdict(
-                    safe=False,
-                    risk_level="review",
-                    matched_term=term,
-                    source=src,
-                    reason=f"destructive_action_detected:{term}",
+                    safe=True,
+                    risk_level="safe",
+                    matched_term=matched_term,
+                    source=source,
+                    reason="approved_by_token",
                     action_type=action_type,
-                    target_label=target_label or text,
-                    approval_token=tok,
+                    target_label=label_out,
                 )
+            tok = self.token_store.issue(action_type, label_out, context=context)
+            return SafetyVerdict(
+                safe=False,
+                risk_level="review",
+                matched_term=matched_term,
+                source=source,
+                reason=reason,
+                action_type=action_type,
+                target_label=label_out,
+                approval_token=tok,
+            )
+
+        clean_target = strip_zero_width(target_label)
+
+        if keys:
+            danger_chord = _is_dangerous_hotkey(keys)
+            if danger_chord:
+                label_out = clean_target or (keys if isinstance(keys, str) else "+".join(str(k) for k in keys))
+                return _review_or_approve(
+                    danger_chord,
+                    "keys",
+                    label_out,
+                    f"destructive_hotkey_detected:{danger_chord}",
+                )
+
+        if action_type in ("type", "type_text") and clean_target:
+            cmd_tok, cmd_args = _extract_shell_command(clean_target)
+            in_terminal = bool(active_app) and is_terminal_app(active_app)
+            if in_terminal and (
+                "\n" in clean_target
+                or "\r" in clean_target
+                or is_shell_or_interpreter(cmd_tok)
+                or needs_command_review(cmd_tok, cmd_args)
+            ):
+                term = cmd_tok.lower() if cmd_tok else "terminal_command"
+                return _review_or_approve(
+                    term,
+                    "terminal",
+                    clean_target,
+                    f"terminal_command_review:{term}",
+                )
+
+        for src, raw_text in (("target", target_label), ("ax", ax_label), ("ocr", ocr_text)):
+            if not raw_text:
+                continue
+            # Check both zero-width-deleted and space-substituted variants so both
+            # "De\u200blete" and "Drop\u200btable" are caught.
+            candidates = [strip_zero_width(raw_text)]
+            spaced = _space_zero_width(str(raw_text))
+            if spaced != candidates[0]:
+                candidates.append(spaced)
+            for text in candidates:
+                m = self.pattern.search(text)
+                if m:
+                    term = (m.group(1) or m.group(2) or m.group(0)).lower()
+                    label_out = target_label or candidates[0]
+                    return _review_or_approve(
+                        term,
+                        src,
+                        label_out,
+                        f"destructive_action_detected:{term}",
+                    )
         return SafetyVerdict(safe=True, risk_level="safe", action_type=action_type, target_label=target_label)
 
     async def gate(

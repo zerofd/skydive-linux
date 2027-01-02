@@ -4,8 +4,11 @@
   "seats": 2,
   "frames_per_seat": 30,
   "output_resolution": "1920x1080",
+  "capture_scale": 0.6667,
+  "capture_resolution": "1280x720",
+  "jpeg_quality": 75,
   "renderer": "pixman_headless",
-  "parallel_wall_ms": 521.18,
+  "parallel_wall_ms": 528.27,
   "host_secret_stripped": true,
   "clipboard_isolation": {
     "tested": true,
@@ -21,28 +24,34 @@
   "per_seat": [
     {
       "seat_id": "bench-0",
-      "boot_ms": 95.18,
-      "rss_mib": 91.39,
+      "boot_ms": 152.45,
       "healthy": true,
       "resolution": "1920x1080",
+      "capture_scale": 0.6667,
+      "capture_resolution": "1280x720",
+      "jpeg_quality": 75,
+      "rss_mib": 116.28,
       "capture": {
         "n": 30,
-        "p50_ms": 16.005,
-        "p95_ms": 16.628,
-        "max_ms": 16.632
+        "p50_ms": 15.988,
+        "p95_ms": 16.476,
+        "max_ms": 16.569
       }
     },
     {
       "seat_id": "bench-1",
-      "boot_ms": 77.12,
-      "rss_mib": 91.97,
+      "boot_ms": 76.59,
       "healthy": true,
       "resolution": "1920x1080",
+      "capture_scale": 0.6667,
+      "capture_resolution": "1280x720",
+      "jpeg_quality": 75,
+      "rss_mib": 116.91,
       "capture": {
         "n": 30,
-        "p50_ms": 15.998,
-        "p95_ms": 16.609,
-        "max_ms": 16.837
+        "p50_ms": 16.036,
+        "p95_ms": 16.476,
+        "max_ms": 16.539
       }
     }
   ]

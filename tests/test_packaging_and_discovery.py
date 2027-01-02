@@ -60,6 +60,8 @@ def test_native_makefile_builds_from_clean_archive_parallel(tmp_path):
     shutil.copytree(ROOT / "native" / "protocols", native_dst / "protocols")
     shutil.copy2(ROOT / "native" / "Makefile", native_dst / "Makefile")
     shutil.copy2(ROOT / "native" / "seatbox_wl.c", native_dst / "seatbox_wl.c")
+    for hdr in (ROOT / "native").glob("seatbox_wl_*.h"):
+        shutil.copy2(hdr, native_dst / hdr.name)
     assert not (native_dst / "gen").exists()
 
     res = subprocess.run(

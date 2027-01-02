@@ -5,6 +5,7 @@ with list / read / write / append / search / patch operations without touching d
 """
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass, field
 
 
@@ -59,7 +60,7 @@ class TaskVFS:
             "content": "\n".join(sl),
         }
 
-    def search(self, text: str, limit: int = 20) -> list[dict]:
+    def search(self, text: str, limit: int = 20) -> builtins.list[dict]:
         q = text.lower()
         hits = []
         for p in sorted(self.files):

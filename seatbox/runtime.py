@@ -160,8 +160,11 @@ def build_runtime(
     session_id = str(getattr(seat, "seat_id", "") or "") if seat is not None else ""
     observations = ObservationRegistry(fence=fence, session_id=session_id)
     owner = DesktopSessionOwner(lock_path=effective_lock, env=seat_env)
-    client.on_geometry_change = fence.advance
-    client.on_restart = fence.advance
+    def _advance_fence() -> None:
+        fence.advance()
+
+    client.on_geometry_change = _advance_fence
+    client.on_restart = _advance_fence
     executor = DesktopExecutor(
         client=client,
         timing=timing,

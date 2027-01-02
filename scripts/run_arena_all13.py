@@ -756,7 +756,12 @@ async def compete(page, client, runner, prompt, trace, standalone, audio, timeou
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if terminal in done:
-                await terminal
+                try:
+                    await terminal
+                except Exception as exc:
+                    if live_stats is not None:
+                        live_stats["stop_reason"] = f"terminal_wait_error:{type(exc).__name__}"
+                    raise
                 return True
             if agent in done:
                 await agent

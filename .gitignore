@@ -8,6 +8,7 @@ build/
 native/seatbox_wl
 native/seatbox_wl_asan
 native/seatbox_overlay
+native/seatbox_overlay_asan
 native/gen/
 *.orig
 *.swp

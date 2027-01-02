@@ -26,505 +26,24 @@ from .policy import resolve_live_api_key, validate_live_ws_endpoint
 from .procedures import ProcedureRunner, ProcedureStore, procedure_from_dict
 from .router import ActionContext, ActionRouter
 from .runtime import SeatboxRuntime, build_runtime
-from .safety_guard import ActionSafetyGuard
+from .safety_guard import ActionSafetyGuard, is_safe_open_url
 from .seat import SeatConfig
 from .session_registry import SessionRegistry
 from .timing import monotonic_ms
 
 
-TOOLS = [
-    {
-        "name": "seatbox_snapshot",
-        "description": "Capture the desktop in ~7ms via native Wayland screencopy + TurboJPEG, or a 1:1 native-sharpness crop region (`crop: [x,y,w,h]` in normalized 0..1000 coords) for reading small text, with in-band cursor crosshair, active window metadata, and optional AT-SPI2 AX diff (include_ax=true).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "scale": {"type": "number", "default": 0.6667},
-                "quality": {"type": "integer", "default": 82},
-                "crop": {
-                    "type": "array",
-                    "items": {"type": "number"},
-                    "minItems": 4,
-                    "maxItems": 4,
-                    "description": "Optional [x, y, w, h] region in 0..1000 normalized coords (or screen px if coord_space='screen') captured at 1:1 native pixel sharpness.",
-                },
-                "coord_space": {"type": "string", "enum": ["normalized", "screen"], "default": "normalized"},
-                "include_ax": {"type": "boolean", "default": False},
-                "disable_diff": {"default": False, "type": "boolean"},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id (omit for default host runtime)."},
-            },
-        },
-    },
-    {
-        "name": "seatbox_batch",
-        "description": "Preflight an ordered input batch, stop on failure, and optionally return a new observation with a screenshot and accessibility diff. Returns contract_version '2' with additive v3 receipt fields (ok, status, verified, route, observation_in, observation_out, predicate, planner_calls, image_bytes, elapsed_ms, failed_step, completed_prefix, skipped_suffix, rolled_back=false). Note: launch is disabled by default (SecurityPolicy). Supported action types: move, click, double_click, right_click, middle_click, drag, scroll, scroll_until, text, paste, clipboard_read, press, hotkey, hold, release, sleep, focus_window, switch_workspace, launch, vfs, set_value, activate, ensure_checked, select_option, set_numeric, grab_focus, navigate, set_input_files, terminal_run, wait_until.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "actions": {"type": "array", "items": {"type": "object"}},
-                "observation_id": {"type": "string", "description": "Optional observation_id from seatbox_snapshot; batch is rejected if stale or geometry/window changed."},
-                "coord_space": {"type": "string", "enum": ["normalized", "screen"], "default": "normalized"},
-                "cursor_speed": {"type": "string", "enum": ["fast", "balanced", "deliberate", "instant"], "default": "fast"},
-                "settle_ms": {"type": "number", "description": "Max ms to poll for a screen change. Defaults to 50 for visual actions and 0 for waits, clipboard reads and VFS only."},
-                "snapshot_after": {"type": "boolean", "default": True},
-                "include_ax": {"type": "boolean", "default": False},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id (omit for default host runtime)."},
-            },
-            "required": ["actions"],
-        },
-    },
-    {
-        "name": "seatbox_windows",
-        "description": "List open windows, workspaces, the active window, the cursor position, and monitors through Hyprland IPC.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "seatbox_focus",
-        "description": "Focus a window or workspace through Hyprland IPC using a window class, title substring, address, or workspace.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "window_class": {"type": "string"},
-                "title": {"type": "string"},
-                "address": {"type": "string"},
-                "workspace": {"type": "string"},
-            },
-        },
-    },
-    {
-        "name": "seatbox_ax",
-        "description": "Get compact AT-SPI2 accessibility tree with stable decimal element_id targets and structural diffing (+ ADDED / ~ CHANGED / - REMOVED).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "app": {"type": "string"},
-                "disable_diff": {"type": "boolean", "default": False},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id."},
-            },
-        },
-    },
-    {
-        "name": "seatbox_run_subtask",
-        "description": "Run a desktop subtask with the streaming agent and return its result and timing telemetry.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "goal": {"type": "string"},
-                "model": {"type": "string", "default": ""},
-                "api_base": {"type": "string", "default": ""},
-                "api_key": {"type": "string", "default": "", "description": "Optional explicit API key override; omit to use endpoint-bound env credentials."},
-                "include_ax": {"type": "boolean", "default": False},
-                "max_turns": {"type": "integer", "default": 15},
-            },
-            "required": ["goal"],
-        },
-    },
-    {
-        "name": "seatbox_set_value",
-        "description": "Replace an editable text field's exact value with local AT-SPI readback verification (never presses Enter, never reads password/protected fields, skips write if already exact).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "value": {"type": "string", "description": "Exact untrimmed target string."},
-                "target": {"type": "string", "description": "Optional accessible label/name of the editable field."},
-                "element_id": {"type": "integer", "description": "Optional AX element_id from seatbox_ax."},
-                "app": {"type": "string", "description": "Optional AT-SPI application name filter."},
-                "observation_id": {"type": "string", "description": "Optional observation_id to validate before mutating."},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id."},
-            },
-            "required": ["value"],
-        },
-    },
-    {
-        "name": "seatbox_resume",
-        "description": "Explicitly clear human-takeover lockout after a fresh seatbox_snapshot by supplying its observation_id (syncs expected cursor to current OS pointer).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "observation_id": {"type": "string", "description": "Fresh observation_id from seatbox_snapshot."},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id."},
-            },
-            "required": ["observation_id"],
-        },
-    },
-    {
-        "name": "seatbox_baton_pause",
-        "description": "Pause agent mutations and hand control to a human for manual login, 2FA, CAPTCHA, KYC, or approval. Releases held inputs and advances frame fence.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "reason": {"type": "string", "enum": ["login", "2fa", "captcha", "kyc", "approval"]},
-                "note": {"type": "string", "default": ""},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id."},
-            },
-            "required": ["reason"],
-        },
-    },
-    {
-        "name": "seatbox_baton_resume",
-        "description": "Resume agent mutations after a human baton hold using a fresh post-human observation_id from seatbox_snapshot.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "observation_id": {"type": "string", "description": "Fresh observation_id captured after human completion."},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id."},
-            },
-            "required": ["observation_id"],
-        },
-    },
-    {
-        "name": "seatbox_seat_create",
-        "description": "Create an isolated headed Sway seat with private Wayland display, D-Bus/AT-SPI, clipboard, and ownership lock.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "width": {"type": "integer", "default": 1920},
-                "height": {"type": "integer", "default": 1080},
-                "scale": {"type": "number", "default": 1.0},
-                "transform": {
-                    "type": "string",
-                    "enum": ["normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"],
-                    "default": "normal",
-                },
-                "enable_atspi": {"type": "boolean", "default": True},
-                "seat_id": {"type": "string"},
-            },
-        },
-    },
-    {
-        "name": "seatbox_seat_list",
-        "description": "List the host runtime and all active isolated seats.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "seatbox_seat_close",
-        "description": "Stop and tear down an isolated seat and release its processes, sockets, and ownership lock.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "seat_id": {"type": "string"},
-            },
-            "required": ["seat_id"],
-        },
-    },
-    {
-        "name": "seatbox_dom",
-        "description": "Capture a compact, password-safe semantic DOM snapshot from a headed Chromium instance over loopback CDP (0 image bytes).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "cdp_url": {"type": "string", "description": "Loopback CDP URL (e.g. http://127.0.0.1:9222); optional if seat_id has a running Chromium."},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id to resolve its active Chromium CDP port."},
-                "max_elements": {"type": "integer", "default": 120},
-                "max_chars": {"type": "integer", "default": 4000},
-                "include_hidden": {"type": "boolean", "default": False},
-            },
-        },
-    },
-    {
-        "name": "seatbox_locate",
-        "description": "Locate a visual UI target via presence-first crop pointing (local OCR or configured VLM grounder) with optional zoomed multi-view corroboration. Never clicks; returns found|absent|ambiguous|error|unavailable.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "description": {"type": "string", "description": "Visible label or visual description of the target control."},
-                "window": {"type": "object", "description": "Optional window geometry {at:[x,y], size:[w,h]} or {x,y,w,h} for native CAP_REGION crop."},
-                "crop": {
-                    "type": "array",
-                    "items": {"type": "number"},
-                    "minItems": 4,
-                    "maxItems": 4,
-                    "description": "Optional explicit crop [x,y,w,h] in logical screen coords.",
-                },
-                "corroborate": {"type": "boolean", "default": False},
-                "provider": {"type": "string", "enum": ["auto", "local_ocr", "vlm"], "default": "auto"},
-                "observation_id": {"type": "string", "description": "Optional observation_id to validate before locating."},
-                "seat_id": {"type": "string", "description": "Optional isolated seat_id."},
-            },
-            "required": ["description"],
-        },
-    },
-    {
-        "name": "seatbox_procedure_list",
-        "description": "List saved parameterized procedures (0-VLM replayable workflows) in the ProcedureStore.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "store_path": {"type": "string", "description": "Optional override path to procedures.json."},
-            },
-        },
-    },
-    {
-        "name": "seatbox_procedure_save",
-        "description": "Validate and atomically save a parameterized Procedure (rejects coordinates, screenshots, and literal input values).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "procedure": {"type": "object", "description": "Procedure dict with name, app_class, app_version, steps, and optional prerequisites."},
-                "store_path": {"type": "string", "description": "Optional override path to procedures.json."},
-            },
-            "required": ["procedure"],
-        },
-    },
-    {
-        "name": "seatbox_procedure_run",
-        "description": "Replay a saved parameterized procedure at 0 VLM planner calls through ActionRouter (CDP + AT-SPI), with app-version & prerequisite drift fallback.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "params": {"type": "object", "default": {}},
-                "current_app_class": {"type": "string"},
-                "current_app_version": {"type": "string"},
-                "cdp_url": {"type": "string"},
-                "app": {"type": "string"},
-                "seat_id": {"type": "string"},
-                "store_path": {"type": "string"},
-            },
-            "required": ["name", "current_app_class", "current_app_version"],
-        },
-    },
-    {
-        "name": "seatbox_timing",
-        "description": "Return multi-stage latency telemetry (capture, TurboJPEG encode, execution, actions/min).",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "seatbox_run_chunk",
-        "description": "Execute a multi-step local FastActor micro-plan (click, click_many, fill_many, type_text, hotkey, key, drag, draw_path, hold_and_track, watch_trigger, hold_key, scroll, wait_settle, annotate) using 18ms in-process FastOCR -> local Vulkan KV-cached VLM fallback, CAP_DIFF settle, self-masked Glass HUD overlay, and Review Pause safety guard.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "steps": {
-                    "type": "array",
-                    "items": {"type": "object"},
-                    "minItems": 1,
-                    "description": "Ordered list of ActorStep dicts (e.g. {kind:'click_many', targets:[...]}, {kind:'fill_many', fields:[[label, val], ...]}, {kind:'drag', target:'A', drag_to:'B'}, {kind:'wait_settle'}).",
-                },
-                "window": {
-                    "type": "string",
-                    "description": "Optional Hyprland window title/class substring to auto-scope region capture.",
-                },
-                "region": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "minItems": 4,
-                    "maxItems": 4,
-                    "description": "Optional default [x, y, w, h] screen pixel region for steps without a per-step region.",
-                },
-                "overlay": {"type": "boolean", "default": True},
-                "safety_mode": {"type": "string", "enum": ["block", "countdown_cancel"], "default": "block"},
-                "approval_token": {"type": "string", "description": "One-time approval token issued out-of-band by a human (never returned to MCP callers)."},
-                "takeover_policy": {
-                    "type": "string",
-                    "enum": ["mouse_and_keyboard", "keyboard_only", "off"],
-                    "default": "mouse_and_keyboard",
-                },
-                "verify_effects": {"type": "boolean", "default": True},
-                "use_fast_ocr": {"type": "boolean", "default": True},
-                "pointing_url": {"type": "string"},
-                "pointing_model": {"type": "string"},
-                "planner_model": {
-                    "type": "string",
-                    "description": "Optional live model override when transport is 'live-gemini' or 'live-openai'.",
-                },
-                "planner_api_key": {
-                    "type": "string",
-                    "description": "Optional explicit API key override for live transports; omit to use endpoint-bound env credentials.",
-                },
-                "max_duration_s": {
-                    "type": "number",
-                    "minimum": 1,
-                    "maximum": 600,
-                    "default": 240,
-                    "description": "Maximum duration in seconds for a live WebSocket session (1..600).",
-                },
-                "transport": {
-                    "type": "string",
-                    "enum": ["http", "live-gemini", "live-openai"],
-                    "default": "http",
-                    "description": "Execution transport ('http' runs local FastActor chunk; 'live-gemini' / 'live-openai' routes through LiveOmniSession).",
-                },
-                "profile": {
-                    "type": "string",
-                    "enum": ["desktop", "realtime"],
-                    "default": "desktop",
-                    "description": "Execution profile ('desktop' for concise real-world desktop control; 'realtime' for 60-FPS real-time controllers).",
-                },
-                "live_url": {
-                    "type": "string",
-                    "default": "",
-                    "description": "Optional WebSocket URL override when transport is 'live-gemini' or 'live-openai'.",
-                },
-                "seat_id": {"type": "string"},
-            },
-            "required": ["steps"],
-        },
-    },
-    {
-        "name": "seatbox_annotate",
-        "description": "Render or clear live native Wayland Glass HUD overlay elements (status pill, neon bounding box, Glass sticky-note card, agent cursor) that automatically self-mask during screen capture.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["card", "box", "status", "cursor", "clear", "clear_boxes", "clear_cards", "hide", "show"],
-                },
-                "text": {"type": "string", "default": ""},
-                "state": {"type": "string", "enum": ["working", "review", "paused", "done"], "default": "working"},
-                "color": {"type": "string", "enum": ["cyan", "red", "green", "amber"], "default": "cyan"},
-                "rect": {
-                    "type": "array",
-                    "items": {"type": "number"},
-                    "minItems": 4,
-                    "maxItems": 4,
-                    "description": "[x, y, w, h] for card or [x1, y1, x2, y2] for box.",
-                },
-                "point": {
-                    "type": "array",
-                    "items": {"type": "number"},
-                    "minItems": 2,
-                    "maxItems": 2,
-                    "description": "[x, y] screen pixel coordinates for cursor.",
-                },
-                "seat_id": {"type": "string"},
-            },
-            "required": ["action"],
-        },
-    },
-    {
-        "name": "seatbox_do",
-        "description": "Execute a natural-language desktop instruction through Tier-0 <1ms instant grammar (scroll, tabs, hotkeys, click, drag, fill, focus, repeat — 0 LLM calls) or Tier-1 split-brain ChunkPlanner, supporting live, dry_run (Glass HUD preview, 0 clicks), and guide (Glass HUD explanation cards, 0 clicks) modes.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "instruction": {"type": "string"},
-                "mode": {"type": "string", "enum": ["live", "dry_run", "guide"], "default": "live"},
-                "window": {"type": "string"},
-                "region": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "minItems": 4,
-                    "maxItems": 4,
-                },
-                "overlay": {"type": "boolean", "default": True},
-                "safety_mode": {"type": "string", "enum": ["block", "countdown_cancel"], "default": "block"},
-                "approval_token": {"type": "string", "description": "One-time approval token issued out-of-band by a human (never returned to MCP callers)."},
-                "takeover_policy": {
-                    "type": "string",
-                    "enum": ["mouse_and_keyboard", "keyboard_only", "off"],
-                    "default": "mouse_and_keyboard",
-                },
-                "verify_effects": {"type": "boolean", "default": True},
-                "planner_cli": {"type": "string", "enum": ["auto", "claude", "codex", "opencode", "agy", "off"]},
-                "planner_url": {"type": "string"},
-                "planner_model": {"type": "string"},
-                "planner_api_key": {"type": "string"},
-                "pointing_url": {"type": "string"},
-                "pointing_model": {"type": "string"},
-                "transport": {
-                    "type": "string",
-                    "enum": ["http", "live-gemini", "live-openai"],
-                    "default": "http",
-                    "description": "Planner transport ('http' uses ChunkPlanner; 'live-gemini' / 'live-openai' streams through LiveOmniSession).",
-                },
-                "profile": {
-                    "type": "string",
-                    "enum": ["desktop", "realtime"],
-                    "default": "desktop",
-                    "description": "Execution profile ('desktop' for concise real-world desktop control; 'realtime' for 60-FPS real-time controllers).",
-                },
-                "live_url": {
-                    "type": "string",
-                    "default": "",
-                    "description": "Optional WebSocket URL override when transport is 'live-gemini' or 'live-openai'.",
-                },
-                "max_duration_s": {
-                    "type": "number",
-                    "minimum": 1,
-                    "maximum": 600,
-                    "default": 240,
-                    "description": "Maximum duration in seconds for a live WebSocket session (1..600).",
-                },
-                "max_rounds": {"type": "integer", "default": 4},
-                "seat_id": {"type": "string"},
-            },
-            "required": ["instruction"],
-        },
-    },
-]
-
-
-_TOOL_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
-
-
-def _json_type_matches(value: Any, expected: str) -> bool:
-    if expected == "string":
-        return isinstance(value, str)
-    if expected == "boolean":
-        return isinstance(value, bool)
-    if expected == "integer":
-        return type(value) is int
-    if expected == "number":
-        return type(value) in (int, float) and math.isfinite(float(value))
-    if expected == "array":
-        return isinstance(value, list)
-    if expected == "object":
-        return isinstance(value, dict)
-    return True
-
-
-def validate_tool_args(name: str, args: Any) -> tuple[bool, str]:
-    """Validate MCP tool arguments against the frozen TOOLS inputSchema (Contract v3)."""
-    canonical = "seatbox_ax" if name == "seatbox_ax_state" else name
-    tool = _TOOL_BY_NAME.get(canonical)
-    if tool is None:
-        return True, ""
-    if not isinstance(args, dict):
-        return False, "arguments must be a JSON object"
-    schema = tool.get("inputSchema") or {}
-    props = schema.get("properties") or {}
-    for req in schema.get("required") or []:
-        if req not in args or args[req] is None:
-            return False, f"missing required argument '{req}'"
-    for key, val in args.items():
-        if val is None or key not in props:
-            continue
-        spec = props[key]
-        expected_type = spec.get("type")
-        if expected_type and not _json_type_matches(val, expected_type):
-            return False, f"argument '{key}' must be of type {expected_type}"
-        if "enum" in spec and val not in spec["enum"]:
-            return False, f"argument '{key}' must be one of {spec['enum']}"
-        if expected_type in ("number", "integer"):
-            if "minimum" in spec and float(val) < float(spec["minimum"]):
-                return False, f"argument '{key}' must be >= {spec['minimum']}"
-            if "maximum" in spec and float(val) > float(spec["maximum"]):
-                return False, f"argument '{key}' must be <= {spec['maximum']}"
-        if expected_type == "array":
-            if "minItems" in spec and len(val) < int(spec["minItems"]):
-                return False, f"argument '{key}' requires at least {spec['minItems']} items"
-            if "maxItems" in spec and len(val) > int(spec["maxItems"]):
-                return False, f"argument '{key}' accepts at most {spec['maxItems']} items"
-            item_type = (spec.get("items") or {}).get("type")
-            if item_type and any(not _json_type_matches(it, item_type) for it in val):
-                return False, f"argument '{key}' items must be of type {item_type}"
-    return True, ""
-
-
-def _sanitize_mcp_review_prompt(rp: Any) -> Any:
-    """Strip live approval tokens before returning Review Pause payloads to MCP LLM callers."""
-    if not isinstance(rp, dict):
-        return rp
-    cleaned = {k: v for k, v in rp.items() if k != "approval_token"}
-    cleaned["approval_required"] = True
-    cleaned["resume_hint"] = (
-        f"Blocked awaiting out-of-band human approval for "
-        f"'{rp.get('action_type', 'action')}' on '{rp.get('target', '')}' "
-        "(confirm via local Seatbox Review UI / CLI)."
-    )
-    return cleaned
+from ._mcp_schemas import (
+    _EMBEDDED_APPROVAL_TOKEN_RE as _EMBEDDED_APPROVAL_TOKEN_RE,
+    _HEADLESS_RECOVERY_HINT_SUFFIX as _HEADLESS_RECOVERY_HINT_SUFFIX,
+    _TOOL_BY_NAME,
+    TOOLS,
+    _json_type_matches as _json_type_matches,
+    _sanitize_mcp_review_prompt,
+    _scrub_mcp_error,
+    _scrub_mcp_obj,
+    _strip_approval_tokens,
+    validate_tool_args,
+)
 
 
 class SeatboxMCPServer:
@@ -548,7 +67,8 @@ class SeatboxMCPServer:
         ov = self._overlays.get(seat_key)
         if ov is not None and ov.running:
             return ov
-        env = dict(rt.client.env) if getattr(rt.client, "env", None) else None
+        raw_env = getattr(rt.client, "env", None)
+        env = dict(raw_env) if raw_env else None
         ov = OverlayClient(env=env)
         if await ov.start():
             self._overlays[seat_key] = ov
@@ -656,9 +176,9 @@ class SeatboxMCPServer:
                 "status": "unavailable",
                 "seat_id": seat_key,
                 "transport": transport,
-                "error": f"missing_dependency: {exc}",
+                "error": f"missing_dependency: {_scrub_mcp_error(exc)}",
             }
-        return {
+        return _strip_approval_tokens({
             "ok": res.ok,
             "status": "completed" if res.ok else res.stop_reason,
             "seat_id": seat_key,
@@ -668,7 +188,7 @@ class SeatboxMCPServer:
             "protocol": res.protocol,
             "model": res.model,
             "done": res.done,
-            "summary": res.summary,
+            "summary": _scrub_mcp_error(res.summary) if res.summary else res.summary,
             "elapsed_s": res.elapsed_s,
             "frames_sent": res.frames_sent,
             "audio_chunks_sent": res.audio_chunks_sent,
@@ -676,11 +196,11 @@ class SeatboxMCPServer:
             "barge_ins": res.barge_ins,
             "reconnects": res.reconnects,
             "stop_reason": res.stop_reason,
-            "error": res.error,
+            "error": _scrub_mcp_error(res.error) if res.error else res.error,
             "memory": res.memory,
             "visual_memory_keys": res.visual_memory_keys,
             "telemetry": res.telemetry,
-        }
+        })
 
     def _get_runtime(self, seat_id: str | None) -> tuple[SeatboxRuntime, str]:
         key = (seat_id or "").strip() or "host"
@@ -817,6 +337,26 @@ class SeatboxMCPServer:
         batch_space = str(args["coord_space"]) if "coord_space" in args else None
         batch_speed = str(args["cursor_speed"]) if "cursor_speed" in args else None
         actions = args.get("actions", [])
+        if isinstance(actions, list):
+            for idx_a, act in enumerate(actions):
+                if not isinstance(act, dict):
+                    continue
+                atype_a = str(act.get("type") or "").strip().lower()
+                if atype_a in ("navigate", "open_url"):
+                    raw_url = act.get("url")
+                    if raw_url is None:
+                        raw_url = act.get("target") or act.get("href")
+                    if raw_url is not None and str(raw_url).strip() and not is_safe_open_url(str(raw_url)):
+                        payload = make_batch_result(
+                            ok=False,
+                            status="blocked",
+                            results=[],
+                            total_actions=len(actions),
+                            failed_step=idx_a,
+                            completed_prefix=0,
+                            error="unsafe_url_scheme_or_syntax",
+                        )
+                        return {"content": [{"type": "text", "text": json.dumps(payload)}]}
         assert rt.baton is not None
         b_ok, b_err = rt.baton.check_agent_allowed()
         if not b_ok:
@@ -934,11 +474,11 @@ class SeatboxMCPServer:
             if not isinstance(raw_proc, dict):
                 return {"content": [{"type": "text", "text": json.dumps({"ok": False, "status": "failed", "error": "procedure must be a JSON object"})}]}
             try:
-                proc = procedure_from_dict(raw_proc)
-                store.save(proc)
+                saved_proc = procedure_from_dict(raw_proc)
+                store.save(saved_proc)
             except ValueError as exc:
-                return {"content": [{"type": "text", "text": json.dumps({"ok": False, "status": "failed", "error": str(exc)})}]}
-            return {"content": [{"type": "text", "text": json.dumps({"ok": True, "status": "saved", "name": proc.name, "path": str(store.path)})}]}
+                return {"content": [{"type": "text", "text": json.dumps({"ok": False, "status": "failed", "error": _scrub_mcp_error(exc)})}]}
+            return {"content": [{"type": "text", "text": json.dumps({"ok": True, "status": "saved", "name": saved_proc.name, "path": str(store.path)})}]}
         if name == "seatbox_procedure_run":
             store = ProcedureStore(args.get("store_path"))
             proc_name = str(args.get("name") or "")
@@ -951,7 +491,7 @@ class SeatboxMCPServer:
             cdp_url = str(args.get("cdp_url") or "").strip()
             if not cdp_url and seat_arg:
                 handle = self.sessions.seat_manager.attach(str(seat_arg))
-                if handle is not None and getattr(handle, "cdp_port", 0):
+                if handle is not None and handle.cdp_port:
                     cdp_url = f"http://127.0.0.1:{int(handle.cdp_port)}"
             rt_for_proc = self.sessions.get(str(seat_arg).strip()) if (seat_arg and str(seat_arg).strip() != "host") else self._rt
             router = ActionRouter([self.cdp, AtspiSemanticAdapter(ax=rt_for_proc.ax)], mode="semantic_only")
@@ -962,9 +502,18 @@ class SeatboxMCPServer:
                 cdp_url=cdp_url or None,
                 runtime=rt_for_proc,
             )
+            params_d = dict(args.get("params") or {})
+            for step in proc.steps:
+                if step.action_type.strip().lower() == "navigate":
+                    param_val = params_d.get(step.param_key) if step.param_key else None
+                    nav_url = str(param_val if (param_val is not None and str(param_val).strip()) else (step.extra.get("url") or step.target or ""))
+                    if nav_url and not is_safe_open_url(nav_url):
+                        return {"content": [{"type": "text", "text": json.dumps({
+                            "ok": False, "status": "blocked", "procedure": proc_name, "error": "unsafe_url_scheme_or_syntax",
+                        })}]}
             res = await runner.run(
                 proc,
-                params=dict(args.get("params") or {}),
+                params=params_d,
                 current_app_class=str(args.get("current_app_class") or ""),
                 current_app_version=str(args.get("current_app_version") or ""),
                 ctx=ctx,
@@ -978,7 +527,7 @@ class SeatboxMCPServer:
             cdp_url = str(args.get("cdp_url") or "").strip()
             if not cdp_url and seat_id_arg:
                 handle = self.sessions.seat_manager.attach(str(seat_id_arg))
-                if handle is not None and getattr(handle, "cdp_port", 0):
+                if handle is not None and handle.cdp_port:
                     cdp_url = f"http://127.0.0.1:{int(handle.cdp_port)}"
             res = await self.cdp.snapshot_dom(
                 cdp_url,
@@ -1063,8 +612,10 @@ class SeatboxMCPServer:
             try:
                 res = await sub.run(str(args["goal"]))
             except httpx.HTTPError as exc:
-                res = {"ok": False, "status": "unavailable", "error": f"subtask_endpoint_error: {exc}"}
+                res = {"ok": False, "status": "unavailable", "error": f"subtask_endpoint_error: {_scrub_mcp_error(exc)}"}
             self._last_hash = ""
+            res = _strip_approval_tokens(res)
+            res = _scrub_mcp_obj(res)
             return {"content": [{"type": "text", "text": json.dumps(res)}]}
 
         if name == "seatbox_resume":
@@ -1119,14 +670,19 @@ class SeatboxMCPServer:
                         "ok": False, "status": "blocked", "seat_id": seat_key, "error": obs_err,
                     })}]}
             crop_arg = args.get("crop")
-            crop_rect = tuple(int(v) for v in crop_arg) if isinstance(crop_arg, list) and len(crop_arg) == 4 else None
-            win = args.get("window") if isinstance(args.get("window"), dict) else (
+            crop_rect: tuple[int, int, int, int] | None = (
+                (int(crop_arg[0]), int(crop_arg[1]), int(crop_arg[2]), int(crop_arg[3]))
+                if isinstance(crop_arg, list) and len(crop_arg) == 4
+                else None
+            )
+            raw_loc_win = args.get("window")
+            loc_win: dict[str, Any] | None = raw_loc_win if isinstance(raw_loc_win, dict) else (
                 rt.client.hypr.active_window() if rt.client.hypr.available else None
             )
             loc = await self.pointing.locate(
                 str(args["description"]),
                 runtime=rt,
-                window=win,
+                window=loc_win,
                 crop_rect=crop_rect,
                 corroborate=bool(args.get("corroborate", False)),
                 provider=str(args.get("provider") or "auto"),
@@ -1150,10 +706,10 @@ class SeatboxMCPServer:
             if isinstance(reg_arg, list) and len(reg_arg) == 4:
                 default_reg = (int(reg_arg[0]), int(reg_arg[1]), int(reg_arg[2]), int(reg_arg[3]))
             elif args.get("window") and rt.client.hypr.available:
-                win = rt.client.hypr.find_window(window=str(args["window"]))
-                if win:
-                    at = win.get("at") or [0, 0]
-                    sz = win.get("size") or [0, 0]
+                run_win = rt.client.hypr.find_window(window=str(args["window"]))
+                if run_win:
+                    at = run_win.get("at") or [0, 0]
+                    sz = run_win.get("size") or [0, 0]
                     if int(sz[0]) > 0 and int(sz[1]) > 0:
                         default_reg = (int(at[0]), int(at[1]), int(sz[0]), int(sz[1]))
             use_overlay = bool(args.get("overlay", seat_key == "host"))
@@ -1171,6 +727,7 @@ class SeatboxMCPServer:
                 use_fast_ocr=bool(args.get("use_fast_ocr", True)),
                 takeover_policy=str(args.get("takeover_policy") or "mouse_and_keyboard"),
                 verify_effects=bool(args.get("verify_effects", True)),
+                include_review_token=False,
             )
             raw_steps = list(args.get("steps") or [])
             transport = str(args.get("transport") or "http").strip()
@@ -1195,7 +752,7 @@ class SeatboxMCPServer:
                 return {"content": [{"type": "text", "text": json.dumps(payload)}]}
             steps = self._parse_actor_steps(raw_steps, default_reg)
             run_res = await actor.run_chunk(steps)
-            payload = {
+            payload = _strip_approval_tokens({
                 "ok": run_res.ok,
                 "status": run_res.status,
                 "seat_id": seat_key,
@@ -1219,7 +776,7 @@ class SeatboxMCPServer:
                     }
                     for s in run_res.steps
                 ],
-            }
+            })
             return {"content": [{"type": "text", "text": json.dumps(payload)}]}
 
         if name == "seatbox_annotate":
@@ -1285,10 +842,10 @@ class SeatboxMCPServer:
             if isinstance(reg_arg, list) and len(reg_arg) == 4:
                 default_reg = (int(reg_arg[0]), int(reg_arg[1]), int(reg_arg[2]), int(reg_arg[3]))
             elif args.get("window") and rt.client.hypr.available:
-                win = rt.client.hypr.find_window(window=str(args["window"]))
-                if win:
-                    at = win.get("at") or [0, 0]
-                    sz = win.get("size") or [0, 0]
+                do_win = rt.client.hypr.find_window(window=str(args["window"]))
+                if do_win:
+                    at = do_win.get("at") or [0, 0]
+                    sz = do_win.get("size") or [0, 0]
                     if int(sz[0]) > 0 and int(sz[1]) > 0:
                         default_reg = (int(at[0]), int(at[1]), int(sz[0]), int(sz[1]))
             use_overlay = bool(args.get("overlay", seat_key == "host"))
@@ -1315,6 +872,7 @@ class SeatboxMCPServer:
                     pointing_model=args.get("pointing_model"),
                     takeover_policy=str(args.get("takeover_policy") or "mouse_and_keyboard"),
                     verify_effects=bool(args.get("verify_effects", True)),
+                    include_review_token=False,
                 )
                 ws_url = str(args.get("live_url") or "").strip()
                 planner_url_arg = str(args.get("planner_url") or "").strip()
@@ -1359,7 +917,7 @@ class SeatboxMCPServer:
                 region=default_reg,
                 max_rounds=int(args.get("max_rounds", 4)),
             )
-            return {"content": [{"type": "text", "text": json.dumps({
+            return {"content": [{"type": "text", "text": json.dumps(_strip_approval_tokens({
                 "ok": do_res.ok,
                 "status": do_res.status,
                 "profile": do_res.profile,
@@ -1380,8 +938,8 @@ class SeatboxMCPServer:
                 "takeover": do_res.takeover,
                 "effect_warnings": do_res.effect_warnings,
                 "guide_boxes": do_res.guide_boxes,
-                "error": do_res.error,
-            })}]}
+                "error": _scrub_mcp_error(do_res.error) if do_res.error else do_res.error,
+            }))}]}
 
         raise ValueError(f"Unknown tool: {name}")
 
@@ -1403,7 +961,7 @@ class SeatboxMCPServer:
                 try:
                     req = json.loads(line.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
+                    send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {_scrub_mcp_error(exc)}"}})
                     continue
                 req_id = req.get("id")
                 method = req.get("method", "")
@@ -1427,7 +985,7 @@ class SeatboxMCPServer:
                         res = await self._call_tool(params.get("name", ""), params.get("arguments") or {})
                         send({"jsonrpc": "2.0", "id": req_id, "result": res})
                     except Exception as e:
-                        send({"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": str(e)}]}})
+                        send({"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": _scrub_mcp_error(e)}]}})
                 elif req_id is not None:
                     send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
         finally:

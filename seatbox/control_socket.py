@@ -131,7 +131,7 @@ class ControlSocketServer:
             res = handler(req)
             if asyncio.iscoroutine(res):
                 res = await res
-            payload = dict(res) if isinstance(res, dict) else {"result": res}
+            payload: dict[str, Any] = dict(res) if isinstance(res, dict) else {"result": res}
             payload.setdefault("ok", True)
             payload["action"] = action
             payload["latency_ms"] = round(monotonic_ms() - t0, 3)

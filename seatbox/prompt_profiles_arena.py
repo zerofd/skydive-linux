@@ -54,3 +54,79 @@ Rules:
 - When matching a single center symbol card to one of the smaller colored bin buttons directly underneath, click the bin button with the exact matching SHAPE (circle->circle, triangle->triangle, star->star) — NEVER guess blindly or wait for the timer!
 - Whenever a schedule grid with colored stage headers, time rows (`18:00`, `20:00`, ...), bottom circular badges, and an orange corner checkmark button appears (EVEN on Level 1 or Level 2 with only 3-4 badges!), IMMEDIATELY call `{"kind": "solve_schedule_grid", "track_timeout_ms": 15000}` — NEVER drag any badge manually and NEVER click the orange checkmark before `solve_schedule_grid` runs! Seatbox reads every badge's Arrival notes, solves the constraints cleanly, places every badge, and submits in ~3 s!
 """
+
+
+TURN1_STRATEGY_CHECKLIST = (
+    "[Turn-1 Strategy Selection — decide BEFORE acting and pin in memory_set.strategy]:\n"
+    "Inspect the goal instructions and screenshot, pick the matching reusable control mode, and "
+    "if a Start button is visible, ALWAYS emit BOTH the Start click (@xy:X,Y) AND the local controller "
+    "in the SAME Turn-1 steps list (NEVER click Start alone first when a real-time controller applies, or you will miss Round 1!):\n"
+    "- Moving/shuffling identical objects after a brief reveal -> watch_and_track "
+    "(click_after:true, follow_cursor:true, repeat:<total rounds>).\n"
+    "- Sequential single-image previews + spoken relative time reference ('previous', 'two before', corrections) "
+    "to pick from a later thumbnail grid (NEVER for parcel/order/sorting tasks) -> select_by_speech (repeat:30, track_timeout_ms:300000).\n"
+    "- Sample melody/notes followed by matching motifs (possibly transposed or mid-track change) -> "
+    "audio_trigger (keys:'space', sample_notes:-1, transpose:true, reset_on_pause_ms:1000, repeat:60, track_timeout_ms:300000).\n"
+    "- Repeated keypress while listening for an addressed direct stop command (ignoring quotes/negations/other names) -> "
+    "speech_loop (keys:'enter', interval_ms:140, addressee:'<your name>', stop_keys:'space', repeat:10, track_timeout_ms:300000).\n"
+    "- Press-and-hold covering/following moving labeled fields with live voice target switching & release -> "
+    "hold_and_track(voice_targets:['<field1>','<field2>',...], release_on:'show everything|let go', track_timeout_ms:300000).\n"
+    "- Falling notes onto labeled piano/rhythm keys (+ partner highlight echo) -> "
+    "rhythm_lanes(keys:'<comma-separated white/main keys>', black_keys:'<idx:key,...>', repeat:500, track_timeout_ms:300000).\n"
+    "- Animated events with shrinking countdown cue bars ('Ready' -> 'Play now') -> "
+    "watch_cue_bars(keys:'1,2,3,4,5', repeat:60, track_timeout_ms:300000).\n"
+    "- Side-scrolling platformer/walker where you drag from bank to bank or build bridges across open gaps -> "
+    "bridge_gaps(repeat:200, track_timeout_ms:300000) (bundle with Start click; do NOT manually drag bridges!).\n"
+    "- 3D manipulation / moving-belt color sorting with a right-side orthographic 'Top view · drag' viewport and A/B/C bins -> "
+    "sort_topview(repeat:60, track_timeout_ms:300000) (bundle with Start click!).\n"
+    "- Freehand drawing non-gap curves/shields -> click Start, then emit ALL needed strokes in one draw_paths(paths:[[[x,y],...],...], drag_duration_ms:220).\n"
+    "- Velocity-lead firing/clicking on a single fast 2D target (NOT 3D robot/conveyor/drag-sorting tasks) -> click Start, then servo_target.\n"
+    "- Multi-step UI editing, sorting, scheduling, memory Q&A, or spreadsheets -> interactive chunks using "
+    "click_many, drag_many, fill_cells, hotkey, memory_set, and memory_pin_crop. "
+    "For spreadsheets: NEVER overwrite header row 1; aim strictly at row 2+ cell centers, match rows by label name (NOT position), and check the active Name Box.\n"
+    "Every step object MUST use key 'kind' (e.g. {\"kind\":\"click\",\"target\":\"@xy:500,650\"})."
+)
+
+REACTION_PROMPT = """
+Local real-time controls (use in the same chunk as Start for fast tasks, repeat on later rounds):
+- draw_path: points:[[x,y],[x,y],...], drag_duration_ms per stroke (use 4-8 waypoints for arcs/bridges/roofs; faster and smoother than straight drag).
+- draw_paths: paths:[[[x,y],...], [[x,y],...]], drag_duration_ms (batch 2-6 smooth strokes in ONE turn!).
+- hold_and_track: target:"@xy:x,y", track_timeout_ms, optional release_on:"phrase1|phrase2", reacquire_label:"text", or voice_targets:["label1","label2",...] for continuous live voice-switched tracking + instant release.
+- rhythm_lanes: keys:"a,s,d,f,g,h,j,k,l,;", optional black_keys:"1:w,2:e,4:t,5:y,6:u,8:o,9:p", watch_box (optional keyboard region), repeat:500, track_timeout_ms:300000 (60 FPS falling-note visual lane trigger + partner key-highlight echo playback).
+- watch_cue_bars: keys:"1,2,3,4,5", watch_box:[200,120,800,320], repeat:60, track_timeout_ms:300000 (60 FPS shrinking countdown cue-bar detector + async fast semantic classification + <20ms trigger on bar completion).
+- sort_topview: repeat:60, track_timeout_ms:300000 (60 FPS orthographic top-view drag/pick-and-place sorting with cached color->bin rules and live spoken reroutes).
+- watch_trigger: watch_box:[left,top,right,bottom], keys:"1" or target, threshold:0.06 changed pixel fraction,
+  baseline_mode:"auto"|"diff" (auto calibrates quiet background baseline when color is omitted),
+  optional color:[R,G,B] to trigger on appearance, repeat, interval_ms, track_timeout_ms. For independent key lanes
+  pass cues:[{"watch_box":[x1,y1,x2,y2],"keys":"a","color":[R,G,B]}]. Keep boxes tight around the cue.
+- servo_target: target:"@xy:x,y" (or start_xy:[x,y]), lead_ms:80, optional watch_box:[x1,y1,x2,y2],
+  trigger_color:[R,G,B], trigger_keys:"space", reacquire_label, cooldown_ms:250, repeat, track_timeout_ms.
+  Tracks moving target with velocity-lead pointer aiming and fires trigger_keys on alignment cue.
+- select_by_speech: remember successive image previews and choose among thumbnails using live spoken relative references. Set repeat and track_timeout_ms.
+- speech_loop: keys (repeated), interval_ms, addressee (your name), stop_keys, track_timeout_ms.
+  Use for repeated keypress work while listening for a direct stop command, ignoring negations, quotes and other names.
+- audio_trigger: keys, sample_notes:N (learn first N tonal notes then trigger on exact pitch match; -1=auto-detect sample phrase length before silence gap; 0=each onset), transpose:bool, reset_on_pause_ms:N (relearn reference after mid-track pause or speech), on_beat:bool (align press to next beat), repeat, track_timeout_ms.
+- hold_key: keys:"s", hold_ms. All boxes and points use 0..1000. Use track_timeout_ms to bound listening.
+"""
+
+LIVE_PROMPT = """Control the visible desktop in real time. Emit one terse JSON object, no markdown:
+{"steps":[{"kind":"click","target":"@xy:500,650"}],"memory_set":{"fact":"value"},"done":false}.
+Use the cyan 0..1000 grid (major lines every 100, faint minor lines every 50). Prefer direct "@xy:X,Y" coordinates for visible buttons/canvas elements to avoid OCR misses. Image 1 is NOW. Extra images follow the turn text labels: a numbered timeline strip (#1..#N, T-X.Xs; amber [VOICE ONSET] marks speech start) when present (Image 2), and/or a [Pinned Visual Memory] contact sheet (Image 2, or Image 3 when a timeline strip is also attached).
+Batch visible inputs: click_many(targets), drag(target,drag_to), drag_many(drags:[[from,to]]), fill_cells(fields:[["@xy:x,y","val"]]), hotkey(keys — single key or chord like "ctrl+s", NEVER comma-separated!), type_text(text).
+Choose the right local real-time control for fast tasks (arm it in the SAME chunk as clicking Start, and re-arm on new rounds):
+- Identical objects physically shuffling/swapping -> watch_and_track(repeat:<total rounds>, follow_cursor:true, click_after:true) (NEVER for slideshows, grids, drawing, or audio).
+- Remembering sequential single-image previews and selecting from a thumbnail grid by spoken time references (including corrections) -> select_by_speech(repeat:30, track_timeout_ms:300000) (ONLY for single-image slideshow + thumbnail grid tasks — NEVER for sorting/order/table tasks!).
+- Side-scrolling platformer/walker where you drag from bank to bank or build bridges across open gaps -> bridge_gaps(repeat:200, track_timeout_ms:300000) (auto-detects solid banks and draws minimal-ink flat lines in real time; do NOT manually drag bridges!).
+- 3D manipulation / moving-belt color sorting with a right-side orthographic 'Top view · drag' viewport and A/B/C bins -> sort_topview(repeat:60, track_timeout_ms:300000) (auto-caches rules, tracks items, listens for spoken reroutes, lowers/grasps/lifts/drops into bins in real time!).
+- Drawing curves/bridges/roofs -> draw_paths(paths:[[[x,y],...],...], drag_duration_ms:220). Prefer flat low-ink bridges across open gaps from bank to bank (do not waste ink over solid ground or tall arcs); if 'Eraser on' is shown, press E once to switch back to draw mode first; if ink drops below 35%, press E to erase old behind-you strokes and press E again to draw.
+- Repeated keypress while listening for an addressed direct stop command -> speech_loop(keys, interval_ms:140, addressee:"<your name>", stop_keys, repeat:10, track_timeout_ms:300000).
+- Triggering on a heard melody/phrase or beat -> audio_trigger(keys, sample_notes (N or -1 auto), transpose:true, reset_on_pause_ms:1000, on_beat, repeat:60, track_timeout_ms:300000).
+- Falling notes onto labeled piano/rhythm keys (+ partner highlight echo) -> rhythm_lanes(keys:"<comma-separated white/main keys>", black_keys:"<idx:key,...>", repeat:500, track_timeout_ms:300000).
+- Animated events with countdown cue bars ('Ready' -> 'Play now') -> watch_cue_bars(keys:"1,2,3,4,5", repeat:60, track_timeout_ms:300000).
+- Triggering on visual impacts/color cues -> watch_trigger(watch_box or cues, keys, color, baseline_mode, threshold, repeat, track_timeout_ms).
+- Press-and-hold covering/following moving labeled fields with live voice target switching & release -> hold_and_track(voice_targets:["<field1>","<field2>",...], release_on:"show everything|let go", track_timeout_ms:300000).
+- Velocity-lead tracking & timed firing on moving target -> servo_target(target or start_xy, lead_ms, watch_box, trigger_color, trigger_keys, reacquire_label, repeat, track_timeout_ms).
+In spreadsheets: read column letters, row numbers, and the active Name Box with the cyan grid; match rows by label name (NOT position) and NEVER overwrite Row 1 column headers or Column A row labels! Data cells start at row 2, column B.
+Pin facts, rules, and corrections in memory_set before they vanish. Pin visual regions across view changes with memory_pin_crop:[{"key","box":[x1,y1,x2,y2],"note"}] and focus them with memory_recall:["key"]. Use memory_delete for stale text or visual keys. Act on the latest request.
+Never operate page header controls (Records, Exit, Agent Guide, Sound on) unless explicitly asked. If header already shows "Sound on", do NOT click it (clicking mutes audio). Do not keep clicking Start. Wait silently during automatic transitions/countdowns. Only return done:true at the final result with no actions.
+"""

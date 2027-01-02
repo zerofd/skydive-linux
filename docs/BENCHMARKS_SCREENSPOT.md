@@ -22,6 +22,7 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 - **`dive-vision-0.8b` runs `6.3x` faster (`450.6 ms` vs `2,822.1 ms` p50)** at `~1/5` the footprint (`621 MiB`), while **`Qwen3VL-4B-Instruct` leads accuracy by `+21 pp` overall** (`+30 pp` on small desktop icons).
 - **Prompt/template fix caught during benchmarking:** `dive-vision-0.8b` v2.5 (`alisharjeell/dive-vision-0.8b-gguf`) is trained for zero-think RIL commands (`click!x,y`) rather than JSON. Without `chat_template_kwargs: {"enable_thinking": false}`, `llama-server` emits output into `reasoning_content` (leaving `content` empty) and causes `0/100` parses; with `-c 6144 --image-min-tokens 64 --image-max-tokens 768` and `bench_screenspot.py`'s native RIL chat request + `parse_dive_ril_point()`, all `100/100` samples parse cleanly with `0` errors.
 - Note that `dive-vision-0.8b` is measured on the desktop-only `ScreenSpot_v2` subset above (no web/mobile split), and `bench_screenspot.py` sends raw full-frame screenshots (no Stage-2 zoom crop).
+- To verify or recompute per-OS/type sub-splits from historical result JSONs, join each result record against `desktop_strat100.jsonl` to attach `data_source` (`macos`/`windows`) and `data_type` (`text`/`icon`).
 
 ## Reproduce
 

@@ -140,11 +140,28 @@ async def cmd_doctor(as_json: bool = False) -> None:
         raise SystemExit(1)
 
 
+def _scrub_cli_error(text: Any, *, extra_secrets: tuple[str, ...] = ()) -> str:
+    from .live_protocols import scrub_secrets
+    from .privacy_mask import redact_sensitive_text
+
+    return redact_sensitive_text(scrub_secrets(str(text or ""), secrets=extra_secrets), extra_secrets=extra_secrets)
+
+
+def _warn_if_cli_api_key(args: argparse.Namespace) -> None:
+    if str(getattr(args, "api_key", "") or "").strip():
+        print(
+            "Warning: --api-key exposes secrets in process listings; prefer env vars "
+            "(OPENAI_API_KEY / GEMINI_API_KEY / SEATBOX_API_KEY).",
+            file=sys.stderr,
+        )
+
+
 async def cmd_run(args: argparse.Namespace) -> None:
     from .agent import AgentConfig
     from .agent import SeatboxAgent as _SeatboxAgent
     from .policy import redact_for_log
 
+    _warn_if_cli_api_key(args)
     agent_cls = SeatboxAgent if SeatboxAgent is not None else _SeatboxAgent
     cfg = AgentConfig(
         api_base=args.api_base or "",
@@ -232,7 +249,7 @@ async def cmd_proc(args: argparse.Namespace) -> None:
                 prerequisites=prereqs,
             )
         except (CompileError, ValueError) as exc:
-            print(json.dumps({"ok": False, "status": "failed", "error": str(exc)}, indent=2))
+            print(json.dumps({"ok": False, "status": "failed", "error": _scrub_cli_error(exc)}, indent=2))
             raise SystemExit(1) from None
         print(json.dumps({
             "ok": True,
@@ -244,11 +261,20 @@ async def cmd_proc(args: argparse.Namespace) -> None:
         }, indent=2))
         return
     if args.proc_cmd == "run":
-        proc = store.get(args.name)
-        if proc is None:
+        loaded_proc = store.get(args.name)
+        if loaded_proc is None:
             print(json.dumps({"ok": False, "status": "absent", "error": f"procedure_not_found:{args.name}"}))
             raise SystemExit(1)
         params = json.loads(args.params) if args.params else {}
+        from .safety_guard import is_safe_open_url
+
+        for step in loaded_proc.steps:
+            if step.action_type.strip().lower() == "navigate":
+                param_val = params.get(step.param_key) if step.param_key else None
+                nav_url = str(param_val if (param_val is not None and str(param_val).strip()) else (step.extra.get("url") or step.target or ""))
+                if nav_url and not is_safe_open_url(nav_url):
+                    print(json.dumps({"ok": False, "status": "blocked", "error": "unsafe_url_scheme_or_syntax"}))
+                    raise SystemExit(1)
         cdp = BrowserCdpAdapter()
         ax = AXTreeDiffer()
         router = ActionRouter([cdp, AtspiSemanticAdapter(ax=ax)], mode="semantic_only")
@@ -256,7 +282,7 @@ async def cmd_proc(args: argparse.Namespace) -> None:
         try:
             ctx = ActionContext(app_filter=args.app or None, cdp_url=args.cdp_url or None)
             res = await runner.run(
-                proc,
+                loaded_proc,
                 params=params,
                 current_app_class=args.app_class,
                 current_app_version=args.app_version,
@@ -441,7 +467,7 @@ async def cmd_bench_compare(args: argparse.Namespace) -> None:
                         "turn2_warm_hit": r2.warm_session_hit,
                     }
                 except Exception as exc:
-                    report["live_runs"][name] = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+                    report["live_runs"][name] = {"ok": False, "error": _scrub_cli_error(f"{type(exc).__name__}:{exc}")}
         finally:
             await pool.close_all()
 
@@ -457,6 +483,7 @@ async def cmd_do(args: argparse.Namespace) -> None:
     from .policy import resolve_live_api_key, validate_live_ws_endpoint
     from .safety_guard import ActionSafetyGuard
 
+    _warn_if_cli_api_key(args)
     transport = str(getattr(args, "transport", "http") or "http")
     live_url = ""
     max_duration_s = 240.0
@@ -594,7 +621,7 @@ async def cmd_do(args: argparse.Namespace) -> None:
                     "ok": False,
                     "status": "unavailable",
                     "transport": transport,
-                    "error": f"missing_dependency: {exc}",
+                    "error": f"missing_dependency: {_scrub_cli_error(exc, extra_secrets=(api_key,) if api_key else ())}",
                 }, indent=2))
                 raise SystemExit(1) from None
             print(json.dumps({
@@ -606,7 +633,7 @@ async def cmd_do(args: argparse.Namespace) -> None:
                 "protocol": live_res.protocol,
                 "model": live_res.model,
                 "done": live_res.done,
-                "summary": live_res.summary,
+                "summary": _scrub_cli_error(live_res.summary, extra_secrets=(api_key,) if api_key else ()) if live_res.summary else live_res.summary,
                 "elapsed_s": live_res.elapsed_s,
                 "frames_sent": live_res.frames_sent,
                 "audio_chunks_sent": live_res.audio_chunks_sent,
@@ -614,7 +641,7 @@ async def cmd_do(args: argparse.Namespace) -> None:
                 "barge_ins": live_res.barge_ins,
                 "reconnects": live_res.reconnects,
                 "stop_reason": live_res.stop_reason,
-                "error": live_res.error,
+                "error": _scrub_cli_error(live_res.error, extra_secrets=(api_key,) if api_key else ()) if live_res.error else live_res.error,
                 "memory": live_res.memory,
                 "visual_memory_keys": live_res.visual_memory_keys,
                 "telemetry": live_res.telemetry,
@@ -683,7 +710,7 @@ async def cmd_do(args: argparse.Namespace) -> None:
             "effect_warnings": res.effect_warnings,
             "guide_boxes": res.guide_boxes,
             "guide_arrows": res.guide_arrows,
-            "error": res.error,
+            "error": _scrub_cli_error(res.error, extra_secrets=(args.api_key,) if args.api_key else ()) if res.error else res.error,
         }, indent=2))
         if not res.ok:
             raise SystemExit(1)
@@ -943,6 +970,11 @@ def main(argv: list[str] | None = None) -> None:
         from .policy import validate_serve_binding
         from .server import create_app
 
+        if str(getattr(args, "auth_token", "") or "").strip():
+            print(
+                "Warning: --auth-token exposes secrets in process listings; prefer SEATBOX_AUTH_TOKEN.",
+                file=sys.stderr,
+            )
         token = args.auth_token or os.environ.get("SEATBOX_AUTH_TOKEN", "")
         validate_serve_binding(args.host, allow_remote=args.allow_remote, auth_token=token)
         uvicorn.run(
@@ -970,6 +1002,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "bar":
         from .command_bar import run_command_bar
 
+        _warn_if_cli_api_key(args)
         run_command_bar(
             default_mode=args.mode,
             profile=getattr(args, "profile", "desktop"),

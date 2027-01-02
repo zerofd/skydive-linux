@@ -103,11 +103,18 @@ def test_task0_chunk_planner_desktop_prompt_clean_and_records_profile():
         assert arena_token not in prompt
     assert "Ctrl+K" in prompt
 
-    # Realtime profile preserves legacy realtime prompt path
+    # Default realtime profile stays quarantined (no Arena triggers)
     rt_planner = ChunkPlanner(client, profile="realtime", realtime=True)
     rt_prompt, rt_addenda = rt_planner._resolve_system_prompt(goal="Play round", mode="live", digest="")
-    assert rt_addenda == ["realtime_live"]
-    assert "watch_and_track" in rt_prompt
+    assert "realtime_bench" not in rt_addenda
+    assert "realtime_live" not in rt_addenda
+    assert "watch_and_track" not in rt_prompt
+
+    # Explicit opt-in prompt_profile="realtime-bench" enables Arena-bench prompt
+    bench_planner = ChunkPlanner(client, profile="realtime", realtime=True, prompt_profile="realtime-bench")
+    bench_prompt, bench_addenda = bench_planner._resolve_system_prompt(goal="Play round", mode="live", digest="")
+    assert "realtime_bench" in bench_addenda
+    assert "watch_and_track" in bench_prompt
 
 
 def test_task0_cli_and_mcp_profile_args():

@@ -427,7 +427,7 @@ def create_app(
                         res = rt.resume_after_takeover(obs_id)
                     await ws.send_json({"envelope": "seatbox_v1_event", "op": "resume.result", "result": res})
                 elif op == "action":
-                    obs_id = msg.get("observation_id")
+                    obs_id_raw = msg.get("observation_id")
                     cmd = msg.get("command") or {}
                     async with rt.owner._async_lock:
                         assert rt.baton is not None
@@ -439,8 +439,8 @@ def create_app(
                                 "result": {"ok": False, "status": "blocked", "error": b_err, "reason": "human_baton_hold"},
                             })
                             continue
-                        if obs_id:
-                            obs_ok, obs_err = rt.validate_observation(str(obs_id))
+                        if obs_id_raw:
+                            obs_ok, obs_err = rt.validate_observation(str(obs_id_raw))
                             if not obs_ok:
                                 await ws.send_json({
                                     "envelope": "seatbox_v1_event",

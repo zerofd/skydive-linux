@@ -299,7 +299,11 @@ class VisionPointingAdapter:
             return {"ok": False, "status": "unsupported", "error": "no_visual_target", "planner_calls": 0, "image_bytes": 0}
 
         crop_arg = intent.get("crop_rect")
-        crop_rect = tuple(int(v) for v in crop_arg) if isinstance(crop_arg, (list, tuple)) and len(crop_arg) == 4 else None
+        crop_rect: tuple[int, int, int, int] | None = (
+            (int(crop_arg[0]), int(crop_arg[1]), int(crop_arg[2]), int(crop_arg[3]))
+            if isinstance(crop_arg, (list, tuple)) and len(crop_arg) == 4
+            else None
+        )
         win = intent.get("window") if isinstance(intent.get("window"), dict) else ctx.window
         corroborate = bool(intent.get("corroborate", False))
 

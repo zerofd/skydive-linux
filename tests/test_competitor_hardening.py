@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -132,3 +133,43 @@ def test_install_linux_verify_sums_strict(tmp_path: Path) -> None:
     )
     assert bad.returncode != 0
     assert "Unsafe path" in bad.stderr
+
+    # Non-dry-run tampered file MUST fail real sha256sum -c verification before any install steps run.
+    tampered_payload = tmp_path / "tampered.bin"
+    tampered_payload.write_bytes(b"TAMPERED-payload-bytes")
+    tampered_sums = tmp_path / "TAMPERED_SUMS.txt"
+    tampered_sums.write_text(f"{digest}  tampered.bin\n", encoding="utf-8")
+    tampered_res = subprocess.run(
+        ["bash", str(INSTALL_SH), "--verify-sums", str(tampered_sums)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert tampered_res.returncode != 0
+    combined_tampered = tampered_res.stdout + tampered_res.stderr
+    assert "FAILED" in combined_tampered, combined_tampered
+
+    # Non-dry-run valid checksum MUST pass real sha256sum -c using an isolated PATH/HOME
+    # (stops safely at missing build tools with zero side effects).
+    bash_bin = shutil.which("bash")
+    assert bash_bin is not None
+    min_bin = tmp_path / "minbin"
+    min_bin.mkdir()
+    for tool in ("dirname", "basename", "sha256sum"):
+        tool_path = shutil.which(tool)
+        assert tool_path is not None, tool
+        (min_bin / tool).symlink_to(tool_path)
+    iso_env = {
+        "PATH": str(min_bin),
+        "HOME": str(tmp_path / "home"),
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+    }
+    valid_res = subprocess.run(
+        [bash_bin, str(INSTALL_SH), "--verify-sums", str(good_sums)],
+        env=iso_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "artifact.bin: OK" in valid_res.stdout, valid_res.stdout + valid_res.stderr
+    assert "Missing required tools:" in valid_res.stderr, valid_res.stdout + valid_res.stderr

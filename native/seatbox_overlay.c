@@ -7,7 +7,7 @@
  *   - Distinct cyan-outlined dark Seatbox agent cursor + smooth fading trail
  *   - Live neon target highlight boxes (cyan / green / amber / pulsing red for Review Pause)
  *   - Translucent Glass Annotation cards on the desktop
- *   - Top-center floating status pill ("Working" / "Review Pause" / "Done")
+ *   - Top-center floating status pill ("Working" / "Review Pause" / "Paused" / "Done" / "Error")
  *   - Instant <1 ms self-masking via HIDE / SHOW (detaches buffer + wl_display_roundtrip)
  *     so seatbox_wl screenshots NEVER see the overlay ("Let the model see Seatbox" = false).
  *
@@ -17,7 +17,7 @@
  *   CLEAR_BOXES
  *   CARD <x> <y> <w> <h> <text...>
  *   CLEAR_CARDS
- *   STATUS <working|review|paused|done> [text...]
+ *   STATUS <working|review|paused|done|error> [text...]
  *   ARROW / PATH / RING commands also supported
  *   HIDE          -> replies "OK HIDE\n" after bounded compositor sync
  *   SHOW          -> replies "OK SHOW\n" after bounded compositor sync
@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -50,6 +51,7 @@
 #define MAX_PATHS 16
 #define MAX_PATH_PTS 64
 #define MAX_RINGS 12
+#define MAX_CMD_LINE 65536
 
 typedef struct {
     double x, y;
@@ -174,31 +176,82 @@ static const struct wl_callback_listener sync_listener = {
     .done = on_sync_done,
 };
 
-static bool bounded_roundtrip(struct wl_display *dpy, int timeout_ms) {
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static bool flush_or_warn(struct wl_display *dpy, const char *ctx) {
     if (!dpy) return false;
+    const uint64_t deadline = now_ms() + 1000ULL;
+    while (wl_display_flush(dpy) < 0) {
+        int err = errno;
+        if (err != EAGAIN) {
+            fprintf(stderr, "seatbox_overlay: wl_display_flush failed (%s): %s\n",
+                    ctx ? ctx : "unknown", strerror(err));
+            return false;
+        }
+        uint64_t now = now_ms();
+        if (now >= deadline) {
+            fprintf(stderr, "seatbox_overlay: wl_display_flush timed out (%s)\n",
+                    ctx ? ctx : "unknown");
+            return false;
+        }
+        struct pollfd pfd = { .fd = wl_display_get_fd(dpy), .events = POLLOUT };
+        int rc = poll(&pfd, 1, (int)(deadline - now));
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            fprintf(stderr, "seatbox_overlay: wl_display_flush poll failed (%s): %s\n",
+                    ctx ? ctx : "unknown", strerror(errno));
+            return false;
+        }
+        if (rc == 0 || !(pfd.revents & POLLOUT)) {
+            fprintf(stderr, "seatbox_overlay: wl_display_flush poll timeout (%s)\n",
+                    ctx ? ctx : "unknown");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool bounded_roundtrip(struct wl_display *dpy, int timeout_ms) {
+    if (!dpy || timeout_ms <= 0) return false;
     bool done = false;
     struct wl_callback *cb = wl_display_sync(dpy);
     if (!cb) return false;
-    wl_callback_add_listener(cb, &sync_listener, &done);
-    if (wl_display_flush(dpy) < 0 && errno != EAGAIN) {
+    if (wl_callback_add_listener(cb, &sync_listener, &done) != 0) {
         wl_callback_destroy(cb);
         return false;
     }
+    const uint64_t deadline = now_ms() + (uint64_t)timeout_ms;
     int fd = wl_display_get_fd(dpy);
-    int remaining = timeout_ms;
-    while (!done && remaining > 0) {
-        int step = remaining > 50 ? 50 : remaining;
-        struct pollfd pfd = { .fd = fd, .events = POLLIN };
-        int rc = poll(&pfd, 1, step);
-        if (rc < 0) {
-            if (errno == EINTR) continue;
-            break;
+    while (!done) {
+        if (wl_display_dispatch_pending(dpy) < 0) break;
+        if (done) break;
+        uint64_t now = now_ms();
+        if (now >= deadline) break;
+        if (wl_display_prepare_read(dpy) != 0) {
+            if (errno != EAGAIN) break;
+            continue;
         }
-        if (rc > 0) {
-            if (wl_display_dispatch(dpy) < 0) break;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        if (wl_display_flush(dpy) < 0) {
+            if (errno != EAGAIN) {
+                wl_display_cancel_read(dpy);
+                break;
+            }
+            pfd.events |= POLLOUT;
+        }
+        uint64_t rem = deadline - now;
+        int step = rem > 50 ? 50 : (int)rem;
+        int rc = poll(&pfd, 1, step);
+        if (rc > 0 && (pfd.revents & POLLIN)) {
+            if (wl_display_read_events(dpy) < 0) break;
         } else {
-            wl_display_flush(dpy);
-            remaining -= step;
+            wl_display_cancel_read(dpy);
+            if (rc < 0 && errno != EINTR) break;
+            if (rc > 0 && (pfd.revents & (POLLHUP | POLLERR))) break;
         }
     }
     if (!done) {
@@ -488,7 +541,7 @@ static void render_frame(App *app) {
     /* 3. Top-center floating Seatbox capsule */
     if (app->status_text[0] != '\0') {
         double r, g, bl;
-        if (strcmp(app->status_state, "review") == 0) {
+        if (strcmp(app->status_state, "review") == 0 || strcmp(app->status_state, "error") == 0) {
             pick_color("red", &r, &g, &bl);
         } else if (strcmp(app->status_state, "paused") == 0) {
             pick_color("amber", &r, &g, &bl);
@@ -635,16 +688,22 @@ static void handle_command(App *app, char *line) {
     if (strcmp(line, "HIDE") == 0) {
         app->hidden = true;
         render_frame(app);
-        bounded_roundtrip(app->display, 1000);
-        printf("OK HIDE\n");
+        if (bounded_roundtrip(app->display, 1000)) {
+            printf("OK HIDE\n");
+        } else {
+            printf("ERR TIMEOUT\n");
+        }
         fflush(stdout);
         return;
     }
     if (strcmp(line, "SHOW") == 0) {
         app->hidden = false;
         render_frame(app);
-        bounded_roundtrip(app->display, 1000);
-        printf("OK SHOW\n");
+        if (bounded_roundtrip(app->display, 1000)) {
+            printf("OK SHOW\n");
+        } else {
+            printf("ERR TIMEOUT\n");
+        }
         fflush(stdout);
         return;
     }
@@ -658,37 +717,37 @@ static void handle_command(App *app, char *line) {
         app->has_cursor = false;
         app->status_text[0] = '\0';
         render_frame(app);
-        wl_display_flush(app->display);
+        if (!flush_or_warn(app->display, "CLEAR")) g_quit = 1;
         return;
     }
     if (strcmp(line, "CLEAR_PATHS") == 0) {
         app->n_paths = 0;
         render_frame(app);
-        wl_display_flush(app->display);
+        if (!flush_or_warn(app->display, "CLEAR_PATHS")) g_quit = 1;
         return;
     }
     if (strcmp(line, "CLEAR_RINGS") == 0) {
         app->n_rings = 0;
         render_frame(app);
-        wl_display_flush(app->display);
+        if (!flush_or_warn(app->display, "CLEAR_RINGS")) g_quit = 1;
         return;
     }
     if (strcmp(line, "CLEAR_BOXES") == 0) {
         app->n_boxes = 0;
         render_frame(app);
-        wl_display_flush(app->display);
+        if (!flush_or_warn(app->display, "CLEAR_BOXES")) g_quit = 1;
         return;
     }
     if (strcmp(line, "CLEAR_CARDS") == 0) {
         app->n_cards = 0;
         render_frame(app);
-        wl_display_flush(app->display);
+        if (!flush_or_warn(app->display, "CLEAR_CARDS")) g_quit = 1;
         return;
     }
     if (strcmp(line, "CLEAR_ARROWS") == 0) {
         app->n_arrows = 0;
         render_frame(app);
-        wl_display_flush(app->display);
+        if (!flush_or_warn(app->display, "CLEAR_ARROWS")) g_quit = 1;
         return;
     }
     if (strncmp(line, "CURSOR ", 7) == 0) {
@@ -704,7 +763,7 @@ static void handle_command(App *app, char *line) {
                 app->trail[app->trail_len++] = (Point2D){x, y};
             }
             render_frame(app);
-            wl_display_flush(app->display);
+            if (!flush_or_warn(app->display, "CURSOR")) g_quit = 1;
         }
         return;
     }
@@ -724,7 +783,7 @@ static void handle_command(App *app, char *line) {
             while (*lbl == ' ') lbl++;
             snprintf(bx->label, sizeof(bx->label), "%s", lbl);
             render_frame(app);
-            wl_display_flush(app->display);
+            if (!flush_or_warn(app->display, "BOX")) g_quit = 1;
         }
         return;
     }
@@ -742,7 +801,7 @@ static void handle_command(App *app, char *line) {
             while (*txt == ' ') txt++;
             snprintf(c->text, sizeof(c->text), "%s", txt);
             render_frame(app);
-            wl_display_flush(app->display);
+            if (!flush_or_warn(app->display, "CARD")) g_quit = 1;
         }
         return;
     }
@@ -762,7 +821,7 @@ static void handle_command(App *app, char *line) {
             while (*lbl == ' ') lbl++;
             snprintf(ar->label, sizeof(ar->label), "%s", lbl);
             render_frame(app);
-            wl_display_flush(app->display);
+            if (!flush_or_warn(app->display, "ARROW")) g_quit = 1;
         }
         return;
     }
@@ -792,7 +851,7 @@ static void handle_command(App *app, char *line) {
             if (p->n_pts >= 2) {
                 app->n_paths++;
                 render_frame(app);
-                wl_display_flush(app->display);
+                if (!flush_or_warn(app->display, "PATH")) g_quit = 1;
             }
         }
         return;
@@ -815,7 +874,7 @@ static void handle_command(App *app, char *line) {
             while (*lbl == ' ') lbl++;
             snprintf(rg->label, sizeof(rg->label), "%s", lbl);
             render_frame(app);
-            wl_display_flush(app->display);
+            if (!flush_or_warn(app->display, "RING")) g_quit = 1;
         }
         return;
     }
@@ -828,14 +887,44 @@ static void handle_command(App *app, char *line) {
             while (*txt == ' ') txt++;
             snprintf(app->status_text, sizeof(app->status_text), "%s", txt);
             render_frame(app);
-            wl_display_flush(app->display);
+            if (!flush_or_warn(app->display, "STATUS")) g_quit = 1;
         }
         return;
     }
 }
 
+static void destroy_globals(App *app) {
+    if (app->layer_surface) {
+        zwlr_layer_surface_v1_destroy(app->layer_surface);
+        app->layer_surface = NULL;
+    }
+    if (app->surface) {
+        wl_surface_destroy(app->surface);
+        app->surface = NULL;
+    }
+    if (app->layer_shell) {
+        zwlr_layer_shell_v1_destroy(app->layer_shell);
+        app->layer_shell = NULL;
+    }
+    if (app->shm) {
+        wl_shm_destroy(app->shm);
+        app->shm = NULL;
+    }
+    if (app->compositor) {
+        wl_compositor_destroy(app->compositor);
+        app->compositor = NULL;
+    }
+    if (app->registry) {
+        wl_registry_destroy(app->registry);
+        app->registry = NULL;
+    }
+    if (app->display) {
+        wl_display_disconnect(app->display);
+        app->display = NULL;
+    }
+}
+
 int main(void) {
-    signal(SIGINT, handle_signal);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handle_signal;
@@ -856,12 +945,15 @@ int main(void) {
     }
     app.registry = wl_display_get_registry(app.display);
     wl_registry_add_listener(app.registry, &reg_listener, &app);
-    bounded_roundtrip(app.display, 2000);
+    if (!bounded_roundtrip(app.display, 2000)) {
+        fprintf(stderr, "seatbox_overlay: registry roundtrip timed out\n");
+        destroy_globals(&app);
+        return 1;
+    }
 
     if (!app.compositor || !app.shm || !app.layer_shell) {
         fprintf(stderr, "seatbox_overlay: compositor lacks zwlr_layer_shell_v1\n");
-        wl_registry_destroy(app.registry);
-        wl_display_disconnect(app.display);
+        destroy_globals(&app);
         return 1;
     }
 
@@ -884,21 +976,40 @@ int main(void) {
     zwlr_layer_surface_v1_add_listener(app.layer_surface, &layer_listener, &app);
 
     wl_surface_commit(app.surface);
-    bounded_roundtrip(app.display, 2000);
+    if (!bounded_roundtrip(app.display, 2000)) {
+        fprintf(stderr, "seatbox_overlay: initial layer configure roundtrip timed out\n");
+        destroy_shm_buf(&app.bufs[0]);
+        destroy_shm_buf(&app.bufs[1]);
+        destroy_globals(&app);
+        return 1;
+    }
 
-    if (!app.configured) {
-        bounded_roundtrip(app.display, 2000);
+    if (!app.configured && !bounded_roundtrip(app.display, 2000)) {
+        fprintf(stderr, "seatbox_overlay: layer configure roundtrip timed out\n");
+        destroy_shm_buf(&app.bufs[0]);
+        destroy_shm_buf(&app.bufs[1]);
+        destroy_globals(&app);
+        return 1;
     }
     printf("READY %d %d\n", app.width, app.height);
     fflush(stdout);
 
     int wl_fd = wl_display_get_fd(app.display);
-    char in_buf[4096];
+    size_t in_cap = 4096;
+    char *in_buf = malloc(in_cap);
+    if (!in_buf) {
+        fprintf(stderr, "seatbox_overlay: out of memory\n");
+        destroy_shm_buf(&app.bufs[0]);
+        destroy_shm_buf(&app.bufs[1]);
+        destroy_globals(&app);
+        return 1;
+    }
     size_t in_used = 0;
+    bool dropping_line = false;
 
     while (!g_quit) {
-        wl_display_dispatch_pending(app.display);
-        wl_display_flush(app.display);
+        if (wl_display_dispatch_pending(app.display) < 0) break;
+        if (!flush_or_warn(app.display, "loop")) break;
 
         struct pollfd fds[2];
         fds[0].fd = STDIN_FILENO;
@@ -918,34 +1029,60 @@ int main(void) {
             if (!(fds[0].revents & POLLIN)) break;
         }
         if (fds[0].revents & POLLIN) {
-            ssize_t n = read(STDIN_FILENO, in_buf + in_used, sizeof(in_buf) - 1 - in_used);
+            if (!dropping_line && in_used + 1 >= in_cap) {
+                if (in_cap >= MAX_CMD_LINE + 1) {
+                    dropping_line = true;
+                    in_used = 0;
+                } else {
+                    size_t next_cap = in_cap * 2;
+                    if (next_cap > MAX_CMD_LINE + 1) next_cap = MAX_CMD_LINE + 1;
+                    char *grown = realloc(in_buf, next_cap);
+                    if (!grown) {
+                        fprintf(stderr, "seatbox_overlay: out of memory growing command buffer\n");
+                        break;
+                    }
+                    in_buf = grown;
+                    in_cap = next_cap;
+                }
+            }
+            size_t avail = in_cap - 1 - in_used;
+            ssize_t n = read(STDIN_FILENO, in_buf + in_used, avail);
             if (n <= 0) break;
             in_used += (size_t)n;
             in_buf[in_used] = '\0';
+
             char *start = in_buf;
             char *nl = NULL;
-            while ((nl = strchr(start, '\n')) != NULL) {
+            while ((nl = memchr(start, '\n', (size_t)(in_buf + in_used - start))) != NULL) {
                 *nl = '\0';
-                handle_command(&app, start);
+                if (dropping_line) {
+                    dropping_line = false;
+                    printf("ERR LINE_TOO_LONG\n");
+                    fflush(stdout);
+                } else {
+                    handle_command(&app, start);
+                }
                 start = nl + 1;
             }
-            size_t rem = strlen(start);
-            if (rem > 0 && start != in_buf) {
-                memmove(in_buf, start, rem);
+            size_t rem = (size_t)(in_buf + in_used - start);
+            if (dropping_line) {
+                in_used = 0;
+            } else if (rem >= MAX_CMD_LINE) {
+                dropping_line = true;
+                in_used = 0;
+            } else {
+                if (rem > 0 && start != in_buf) {
+                    memmove(in_buf, start, rem);
+                }
+                in_used = rem;
+                in_buf[in_used] = '\0';
             }
-            in_used = rem;
-            if (in_used >= sizeof(in_buf) - 1) in_used = 0;
         }
     }
 
+    free(in_buf);
     destroy_shm_buf(&app.bufs[0]);
     destroy_shm_buf(&app.bufs[1]);
-    if (app.layer_surface) zwlr_layer_surface_v1_destroy(app.layer_surface);
-    if (app.surface) wl_surface_destroy(app.surface);
-    if (app.layer_shell) zwlr_layer_shell_v1_destroy(app.layer_shell);
-    if (app.shm) wl_shm_destroy(app.shm);
-    if (app.compositor) wl_compositor_destroy(app.compositor);
-    if (app.registry) wl_registry_destroy(app.registry);
-    wl_display_disconnect(app.display);
+    destroy_globals(&app);
     return 0;
 }

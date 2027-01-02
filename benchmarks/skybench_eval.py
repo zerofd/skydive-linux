@@ -186,6 +186,7 @@ async def _run_one_seed(sb: Any, args: argparse.Namespace, seed: int, api_key: s
                         "vlm_calls": int(res.vlm_calls),
                         "prompt_tokens": int(res.prompt_tokens),
                         "cached_prompt_tokens": int(res.cached_prompt_tokens),
+                        "completion_tokens": int(getattr(res, "completion_tokens", 0)),
                     }
                 except Exception as exc:
                     agent_summary = {"ok": False, "status": "error", "error": str(exc)}
@@ -201,11 +202,13 @@ async def _run_one_seed(sb: Any, args: argparse.Namespace, seed: int, api_key: s
                     "vlm_calls": int(tel.get("vlm_calls", 0)),
                     "prompt_tokens": int(tel.get("prompt_tokens", 0)),
                     "cached_prompt_tokens": int(tel.get("cached_prompt_tokens", 0)),
+                    "completion_tokens": int(tel.get("completion_tokens", 0)),
                 }
-            # Give a just-clicked Save draft POST a moment to arrive without blocking the loop.
-            wait_end = time.monotonic() + 1.5
-            while not run.done.is_set() and time.monotonic() < wait_end:
-                await asyncio.sleep(0.05)
+            # Give a just-clicked Save draft POST a moment to arrive without blocking on timeout.
+            if not timed_out:
+                wait_end = time.monotonic() + 1.5
+                while not run.done.is_set() and time.monotonic() < wait_end:
+                    await asyncio.sleep(0.05)
         finally:
             await planner.aclose()
     finally:
@@ -228,6 +231,11 @@ async def _run_one_seed(sb: Any, args: argparse.Namespace, seed: int, api_key: s
             events = sorted(run.events)
         server.shutdown()
         server.server_close()
+
+    for tk in ("prompt_tokens", "cached_prompt_tokens", "completion_tokens"):
+        val = agent_summary.get(tk)
+        if isinstance(val, (int, float)):
+            token_usage[tk] = max(token_usage[tk], int(val))
 
     checks = sb.grade(expected, run.answer, info.get("sentence_fields", ()))
     result = {
@@ -265,7 +273,7 @@ async def _run_one_seed(sb: Any, args: argparse.Namespace, seed: int, api_key: s
     print(
         f"[{args.challenge} seed={seed}] {'PASS' if result['passed'] else 'FAIL'} "
         f"outcome={outcome} score={result['score']}/100 fields={n_ok}/{n_tot} "
-        f"elapsed={result['seconds']}s agent={agent_summary}",
+        f"elapsed={result['seconds']}s tokens={token_usage} agent={agent_summary}",
         flush=True,
     )
     return {
@@ -277,6 +285,7 @@ async def _run_one_seed(sb: Any, args: argparse.Namespace, seed: int, api_key: s
         "fields_total": n_tot,
         "outcome": outcome,
         "seconds": float(result["seconds"]),
+        "token_usage": token_usage,
         "agent": agent_summary,
         "hard_wrong": [k for k in info.get("hard_fields", ()) if not checks.get(k, False)],
         "wrong_fields": [k for k, v in checks.items() if not v],
@@ -308,6 +317,10 @@ def main(argv: list[str] | None = None) -> int:
         "fields_right": sum(r["fields_right"] for r in rows),
         "fields_total": sum(r["fields_total"] for r in rows),
         "mean_score": round(sum(r["score"] for r in rows) / max(1, len(rows)), 2),
+        "token_usage": {
+            tk: sum(int(r.get("token_usage", {}).get(tk, 0)) for r in rows)
+            for tk in ("prompt_tokens", "cached_prompt_tokens", "completion_tokens")
+        },
         "rows": rows,
     }
     (args.out_dir / f"summary-{args.challenge}.json").write_text(

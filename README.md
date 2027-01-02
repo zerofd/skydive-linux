@@ -67,7 +67,7 @@ If running a wheel outside the checkout, put `native/seatbox_wl` on `PATH` or se
 ### Packaging & Releases
 
 - **Docker / GHCR (macOS, GNOME, KDE, servers):** `docker run --rm --platform linux/amd64 ghcr.io/zerofd/seatbox` ([Dockerfile](Dockerfile)).
-- **Prebuilt binaries (tagged `v*` releases):** [.github/workflows/release.yml](.github/workflows/release.yml) builds `seatbox_wl-linux-x86_64`, `seatbox-native-linux-x86_64.tar.gz` (`seatbox_wl` + `seatbox_overlay`), Python wheel/sdist, `SHA256SUMS.txt`, and publishes GHCR images.
+- **Prebuilt binaries (tagged `v*` releases):** [.github/workflows/release.yml](.github/workflows/release.yml) builds `seatbox_wl-linux-x86_64`, `seatbox-native-linux-x86_64.tar.gz`, `seatbox_wl-linux-aarch64`, `seatbox-native-linux-aarch64.tar.gz` (`seatbox_wl` + `seatbox_overlay`), Python wheel/sdist, `SHA256SUMS.txt`, `SHA256SUMS-linux-aarch64.txt`, and publishes GHCR images.
 - **Nix flake:** `nix run github:zerofd/seatbox` or `nix develop` ([flake.nix](flake.nix)).
 - **Arch Linux / Hyprland (AUR template):** `cd packaging/aur && makepkg -si` ([packaging/aur/PKGBUILD](packaging/aur/PKGBUILD)).
 
@@ -123,7 +123,7 @@ python3 bench_screenspot.py --dataset /path/to/screenspot.jsonl --profile qwen3v
 | `seatbox_snapshot` (MCP) | `1920x1080` -> `1280x720` SWAR 3:2 + TurboJPEG, 165 Hz Sway | 100 | **6.01 ms** | 7.80 ms | Paced by 165 Hz compositor cadence |
 | `CAP_DIFF` (static scene) | 64-bit dirty-rect scan + hash check, 165 Hz Sway | 100 | **6.02 ms** | 7.83 ms | `100/100` unchanged, `0` JPEG bytes emitted |
 | `CAP` (`cap_full`, 60 Hz Sway) | `1920x1080` -> `1280x720` q75, default 60 Hz Sway | 100 | **16.24 ms** | 22.80 ms | Paced by 60 Hz frame interval |
-| 2-seat concurrent capture (`pixman`) | 2 isolated Sway seats (`1920x1080` -> `1280x720`), 60 Hz | 30 × 2 | **16.00 ms** | **16.63 ms** | ~92 MiB RSS/seat, 0 clipboard/secret leak ([details](docs/BENCHMARKS_MULTISEAT.md)) |
+| 2-seat concurrent capture (`pixman`) | 2 isolated Sway seats (`1920x1080` -> `1280x720`), 60 Hz | 30 × 2 | **15.99–16.04 ms** | **16.48 ms** | 116.3–116.9 MiB RSS/seat (incl. `seatbox_wl`), 0 clipboard/secret leak ([details](docs/BENCHMARKS_MULTISEAT.md)) |
 | Click -> verified next frame | Move + click + settle + RGB detect, `1280x720@165Hz` | 50 | **12.45 ms** | 13.28 ms | Includes 2.49 ms p50 target detection |
 | `grim -t jpeg -q 75` baseline | Subprocess per capture on same `1920x1080@165Hz` Sway | 20 | **18.62 ms** | 25.33 ms | Reconnects Wayland + reallocates SHM per frame |
 | Local VLM pointing (Vulkan RADV) | RX 6600, `llama.cpp` Vulkan RADV + GBNF | 20 targets (500+ runs) | **316-464 ms** | - | `20/20` target hits |
@@ -165,14 +165,14 @@ More evaluation notes: [EVALUATION.md](EVALUATION.md).
 
 ## How It Compares
 
-*Snapshot verified 2027-01-02 (`seatbox` `5f25a13`, `BUADive` `8fda1d1` / `v6.0.1+`, `DeskDive` `b47bf4f` / `v0.6.0-rc3`, `Freefall` `fa158a3` / `v0.6.0`).*
+*Snapshot verified 2027-01-02 (post-PR-#3/#4 branch, prior audit snapshot `seatbox` `5f25a13`; `BUADive` `8fda1d1` / `v6.0.1+`, `DeskDive` `b47bf4f` / `v0.6.0-rc3`, `Freefall` `fa158a3` / `v0.6.0`).*
 
 | Feature | `seatbox` | [OpenAI Skydive](https://openai.com) | [BUADive](https://github.com/AliSharjeell/BUADive) | [DeskDive](https://github.com/lymvista/DeskDive) | [Freefall](https://github.com/walidboulanouar/freefall) |
 | --- | --- | --- | --- | --- | --- |
 | Target OS | Linux (Wayland / wlroots) | macOS, Windows *(no Linux)* | Win, macOS, Linux *(5 release assets)* | Win, macOS, Linux X11 *(Wayland partial)* | macOS *(Win/Linux preview; `Drive` blocked)* |
 | License / pricing | MIT (BYO API or local) | Closed (ChatGPT Pro / Business Premium) | MIT (BYOS / BYO API) | MIT / Apache-2.0 (BYOM) | MIT (delegates to official `codex` CLI) |
 | Wayland capture / input | Native C99 SHM + virtual input + watchdog | N/A | Portal + `grim -s 1` PNG + py worker | Portal + PipeWire (`app_id=None`, no HUD) | Portal + PipeWire *(untested on real Linux)* |
-| Isolated headless multi-seat | Yes (`SeatManager` / Sway, ~92 MiB/seat) | No | No | No | No |
+| Isolated headless multi-seat | Yes (`SeatManager` / Sway, ~116 MiB/seat incl. daemon) | No | No | No | No |
 | MCP server | Yes (22 tools) | No | Yes | Yes (6 tools, `rmcp`) | Yes (local, 264 LOC) |
 | SkyBench `job-application` (`101–105`) | **`3/5` (`58/75`, `31.47 s`, `d22ee33`)** · `2/5` (`57/75`, `44.44 s`, `cee6175`) | `3/3` Mac Safari *(different host/seeds)* | *Not published* | *Not published* | *Not published* (`0/3` Mac w/ DeepSeek) |
 | Real-time Arena (13 tasks, 0–1000) | **177–257.8** (blind, `n=1`) · **747.41** (`7a7b82b`) / **789.41** (`e6e7c86`, Arena profile)* | **814.7** (published reference) | *Not published* | *Not published* | **200.4** (published) |

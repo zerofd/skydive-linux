@@ -414,7 +414,7 @@ asyncio.run(run())
         if self._cdp is not None and atype in ("navigate", "set_value", "activate", "select_option", "ensure_checked", "set_input_files", "wait_until", "read_dom"):
             if atype == "read_dom":
                 sel = str(action.get("selector") or "")
-                out_file = str(action.get("save_to") or "")
+                save_to = str(action.get("save_to") or "")
                 page, err = await self._cdp._pick_page(self._cdp_url)
                 if page is None:
                     return {"ok": False, "status": "absent", "error": err}, monotonic_ms() - t_act0
@@ -424,20 +424,20 @@ asyncio.run(run())
                     ) or "").strip()
                 else:
                     txt = (await page.locator(sel).inner_text()).strip()
-                if out_file:
-                    target_p = (ws / out_file).resolve()
+                if save_to:
+                    target_p = (ws / save_to).resolve()
                     if not target_p.is_relative_to(ws.resolve()):
                         return {"ok": False, "status": "blocked", "error": "policy_denied:path_escape"}, monotonic_ms() - t_act0
                     target_p.write_text(txt + "\n", encoding="utf-8")
                 return {"ok": True, "status": "verified", "route": "browser_cdp", "text": txt}, monotonic_ms() - t_act0
 
-            cmd = dict(action)
+            browser_cmd = dict(action)
             if atype == "set_input_files":
-                cmd["files"] = [str((ws / f).resolve()) if not Path(f).is_absolute() else f for f in cmd.get("files", [])]
-            if atype == "navigate" and str(cmd.get("url", "")).startswith("/"):
-                cmd["url"] = str(self._episode_ctx.get("base_url") or "") + str(cmd["url"])
+                browser_cmd["files"] = [str((ws / f).resolve()) if not Path(f).is_absolute() else f for f in browser_cmd.get("files", [])]
+            if atype == "navigate" and str(browser_cmd.get("url", "")).startswith("/"):
+                browser_cmd["url"] = str(self._episode_ctx.get("base_url") or "") + str(browser_cmd["url"])
             router: ActionRouter = self._episode_ctx["browser_router"]
-            res = await router.execute(cmd, ActionContext(seat_id=self._seat.seat_id, cdp_url=self._cdp_url))
+            res = await router.execute(browser_cmd, ActionContext(seat_id=self._seat.seat_id, cdp_url=self._cdp_url))
             if action.get("wait_ms"):
                 await asyncio.sleep(float(action["wait_ms"]) / 1000.0)
             return res, monotonic_ms() - t_act0

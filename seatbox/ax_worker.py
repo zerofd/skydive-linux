@@ -158,7 +158,8 @@ def _main() -> None:
         sys.stdout.write(json.dumps({"ok": False, "status": "failed", "error": f"invalid_json:{exc}"}))
         return
     op = str(req.get("op") or "")
-    params = req.get("params") if isinstance(req.get("params"), dict) else {}
+    raw_params = req.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
     from .ax_tree import AXTreeDiffer
 
     ax = AXTreeDiffer()

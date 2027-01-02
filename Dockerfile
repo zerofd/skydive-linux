@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc libc6-dev make pkg-config \
       libwayland-dev wayland-protocols libwayland-bin \
-      libxkbcommon-dev libturbojpeg0-dev \
+      libxkbcommon-dev libturbojpeg0-dev libcairo2-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -24,17 +24,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
     WLR_BACKENDS=headless \
     WLR_RENDERER=pixman \
     WLR_LIBINPUT_NO_DEVICES=1 \
-    SEATBOX_WL_BIN=/usr/local/bin/seatbox_wl
+    SEATBOX_WL_BIN=/usr/local/bin/seatbox_wl \
+    SEATBOX_OVERLAY_BIN=/usr/local/bin/seatbox_overlay
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       python3 python3-pip \
       sway dbus dbus-x11 wl-clipboard at-spi2-core \
       python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-atspi-2.0 fonts-dejavu-core \
-      libwayland-client0 libturbojpeg libxkbcommon0 \
+      libwayland-client0 libturbojpeg libxkbcommon0 libcairo2 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/native/seatbox_wl /usr/local/bin/seatbox_wl
+COPY --from=builder /src/native/seatbox_overlay /usr/local/bin/seatbox_overlay
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE THIRD_PARTY_NOTICES.md ./

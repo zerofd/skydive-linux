@@ -70,14 +70,6 @@ _CANVAS_RE = re.compile(
     r"\b(?:draw|sketch|paint|excalidraw|krita|blender|canvas|stroke|freehand|whiteboard|figma|inkscape)\b",
     re.IGNORECASE,
 )
-_REALTIME_BENCH_RE = re.compile(
-    r"\b(?:agent\s*guide|play\s*now|top\s*view\s*·\s*drag|arrival\s*notes|shuffl(?:e|ing)|"
-    r"silhouette|color[- ]cycling|falling\s*notes|piano\s*keyboard|countdown\s*bar|"
-    r"cue\s*bar|bridge\s*across|sound\s*on|realtime[- ]?bench|watch_and_track|rhythm_lanes|"
-    r"solve_schedule_grid|match_silhouettes|match_color_row|bridge_gaps|sort_topview|"
-    r"audio_trigger|speech_loop|hold_and_track|select_by_speech)\b",
-    re.IGNORECASE,
-)
 
 
 def select_domain_addenda(

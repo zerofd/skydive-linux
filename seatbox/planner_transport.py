@@ -125,12 +125,15 @@ def _gemini_to_openai_response(model: str, data: dict[str, Any]) -> dict[str, An
     text_parts: list[str] = []
     candidates = data.get("candidates")
     if isinstance(candidates, list) and candidates:
-        cand = candidates[0] if isinstance(candidates[0], dict) else {}
-        content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
+        raw_cand = candidates[0]
+        cand: dict[str, Any] = raw_cand if isinstance(raw_cand, dict) else {}
+        raw_content = cand.get("content")
+        content: dict[str, Any] = raw_content if isinstance(raw_content, dict) else {}
         for part in content.get("parts") or []:
             if isinstance(part, dict) and not part.get("thought") and isinstance(part.get("text"), str):
                 text_parts.append(part["text"])
-    usage_meta = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
+    raw_usage_meta = data.get("usageMetadata")
+    usage_meta: dict[str, Any] = raw_usage_meta if isinstance(raw_usage_meta, dict) else {}
     ptoks = int(usage_meta.get("promptTokenCount") or 0)
     ctoks = int(usage_meta.get("cachedContentTokenCount") or 0)
     otoks = int(usage_meta.get("candidatesTokenCount") or 0)
@@ -242,7 +245,8 @@ def _anthropic_to_openai_response(model: str, data: dict[str, Any]) -> dict[str,
         for b in (data.get("content") or [])
         if isinstance(b, dict) and b.get("type") == "text"
     ]
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    raw_usage = data.get("usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     in_tok = int(usage.get("input_tokens") or 0)
     out_tok = int(usage.get("output_tokens") or 0)
     return {
@@ -568,7 +572,8 @@ class OpenAIResponsesWSClient:
                                 f"ThinkingStall: {guard.thinking_ms:.0f}ms thought with 0 text under effort={eff!r}"
                             )
                 elif etype == "response.completed":
-                    robj = ev.get("response") if isinstance(ev.get("response"), dict) else {}
+                    raw_robj = ev.get("response")
+                    robj: dict[str, Any] = raw_robj if isinstance(raw_robj, dict) else {}
                     resp_id = str(robj.get("id") or "")
                     if resp_id:
                         self.previous_response_id = resp_id

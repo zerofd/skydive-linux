@@ -5,85 +5,92 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import os
-import tempfile
+import tempfile as tempfile  # re-exported for monkeypatch compatibility
 import time
-from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 
+from ._chunk_planner_backends import plan_chunk_with_cli, plan_chunk_with_llm
+from ._chunk_planner_memory import (
+    apply_memory_updates,
+    collect_audio_context,
+    collect_context_digest,
+    format_working_memory,
+    has_fresh_pending_visual_recall,
+    infer_app_class,
+    pop_transient_strip,
+    prepare_visual_memory_payload,
+    recent_speech_onsets,
+    render_app_memory_block,
+)
 from .fast_actor import ActorRunResult, ActorStep, FastActor
 from .instant_commands import InstantCommandRouter, describe_plan
-from .planner_transport import ThinkingStallError, ThinkingStallGuard, VisionTransport, pooled_client
-from .pointing import normalize_pointing_url
-from .prompt_registry import PromptProfile, build_desktop_system_prompt
-from .safety_guard import ActionSafetyGuard
-from .streaming_parser import StepsFirstActionParser
-from .timing import monotonic_ms
-from .visual_memory import VisualMemoryBank, normalize_key
-from .visual_stream import VisualEventStream, compose_keyframe_strip
-from .warm_providers import (
-    WARM_PROVIDER_ORDER,
-    TurnDelta,
-    WarmProviderPool,
-    WarmTurnRequest,
-    get_warm_provider_pool,
-)
-
-
-import logging
-
 from .planner_parsing import (
     CHUNK_SYSTEM_PROMPT,
     LIVE_PROMPT,
     REACTION_PROMPT,
     DoResult,
     TieredPlannerRouter as TieredPlannerRouter,
-    _compact_prefix_history,
+    _compact_prefix_history as _compact_prefix_history,
     _extract_json_object,
     _extract_text_from_content,
     _parse_steps_list,
     detect_cli_planner,
-    draw_coordinate_grid,
-    extract_prompt_cache_usage,
+    draw_coordinate_grid as draw_coordinate_grid,
+    extract_prompt_cache_usage as extract_prompt_cache_usage,
+    extract_usage_tokens as extract_usage_tokens,
     prune_prefix_messages,
+)
+from .planner_transport import (
+    ThinkingStallError as ThinkingStallError,
+    ThinkingStallGuard as ThinkingStallGuard,
+    VisionTransport,
+    pooled_client,
+)
+from .pointing import normalize_pointing_url
+from .prompt_profiles_arena import TURN1_STRATEGY_CHECKLIST as _TURN1_STRATEGY_CHECKLIST
+from .prompt_registry import PromptProfile, build_desktop_system_prompt
+from .retry_utils import (
+    clamp_rate_limit_cooldown as clamp_rate_limit_cooldown,
+    compute_rate_limit_wait as compute_rate_limit_wait,
+    jittered_backoff as _jittered_backoff,  # noqa: F401
+    parse_retry_after as _parse_retry_after,  # noqa: F401
+)
+from .safety_guard import ActionSafetyGuard, wrap_untrusted_screen_text
+from .streaming_parser import StepsFirstActionParser as StepsFirstActionParser
+from .timing import monotonic_ms
+from .visual_memory import VisualMemoryBank, normalize_key as normalize_key
+from .visual_stream import VisualEventStream, compose_keyframe_strip as compose_keyframe_strip
+from .warm_providers import (
+    WARM_PROVIDER_ORDER as WARM_PROVIDER_ORDER,
+    TurnDelta as TurnDelta,
+    WarmProviderPool,
+    WarmTurnRequest as WarmTurnRequest,
+    get_warm_provider_pool as get_warm_provider_pool,
 )
 
 _log = logging.getLogger(__name__)
 
 
+def _wrap_untrusted_text(text: str) -> str:
+    """Quarantine untrusted screen/AX/OCR/window text inside delimiters, escaping tag breakouts."""
+    if not text:
+        return ""
+    return wrap_untrusted_screen_text(str(text))
 
-_TURN1_STRATEGY_CHECKLIST = (
-    "[Turn-1 Strategy Selection — decide BEFORE acting and pin in memory_set.strategy]:\n"
-    "Inspect the goal instructions and screenshot, pick the matching reusable control mode, and "
-    "if a Start button is visible, ALWAYS emit BOTH the Start click (@xy:X,Y) AND the local controller "
-    "in the SAME Turn-1 steps list (NEVER click Start alone first when a real-time controller applies, or you will miss Round 1!):\n"
-    "- Moving/shuffling identical objects after a brief reveal -> watch_and_track "
-    "(click_after:true, follow_cursor:true, repeat:<total rounds>).\n"
-    "- Sequential single-image previews + spoken relative time reference ('previous', 'two before', corrections) "
-    "to pick from a later thumbnail grid (NEVER for parcel/order/sorting tasks) -> select_by_speech (repeat:30, track_timeout_ms:300000).\n"
-    "- Sample melody/notes followed by matching motifs (possibly transposed or mid-track change) -> "
-    "audio_trigger (keys:'space', sample_notes:-1, transpose:true, reset_on_pause_ms:1000, repeat:60, track_timeout_ms:300000).\n"
-    "- Repeated keypress while listening for an addressed direct stop command (ignoring quotes/negations/other names) -> "
-    "speech_loop (keys:'enter', interval_ms:140, addressee:'<your name>', stop_keys:'space', repeat:10, track_timeout_ms:300000).\n"
-    "- Press-and-hold covering/following moving labeled fields with live voice target switching & release -> "
-    "hold_and_track(voice_targets:['<field1>','<field2>',...], release_on:'show everything|let go', track_timeout_ms:300000).\n"
-    "- Falling notes onto labeled piano/rhythm keys (+ partner highlight echo) -> "
-    "rhythm_lanes(keys:'<comma-separated white/main keys>', black_keys:'<idx:key,...>', repeat:500, track_timeout_ms:300000).\n"
-    "- Animated events with shrinking countdown cue bars ('Ready' -> 'Play now') -> "
-    "watch_cue_bars(keys:'1,2,3,4,5', repeat:60, track_timeout_ms:300000).\n"
-    "- Side-scrolling platformer/walker where you drag from bank to bank or build bridges across open gaps -> "
-    "bridge_gaps(repeat:200, track_timeout_ms:300000) (bundle with Start click; do NOT manually drag bridges!).\n"
-    "- 3D manipulation / moving-belt color sorting with a right-side orthographic 'Top view · drag' viewport and A/B/C bins -> "
-    "sort_topview(repeat:60, track_timeout_ms:300000) (bundle with Start click!).\n"
-    "- Freehand drawing non-gap curves/shields -> click Start, then emit ALL needed strokes in one draw_paths(paths:[[[x,y],...],...], drag_duration_ms:220).\n"
-    "- Velocity-lead firing/clicking on a single fast 2D target (NOT 3D robot/conveyor/drag-sorting tasks) -> click Start, then servo_target.\n"
-    "- Multi-step UI editing, sorting, scheduling, memory Q&A, or spreadsheets -> interactive chunks using "
-    "click_many, drag_many, fill_cells, hotkey, memory_set, and memory_pin_crop. "
-    "For spreadsheets: NEVER overwrite header row 1; aim strictly at row 2+ cell centers, match rows by label name (NOT position), and check the active Name Box.\n"
-    "Every step object MUST use key 'kind' (e.g. {\"kind\":\"click\",\"target\":\"@xy:500,650\"})."
-)
+
+def _drop_last_empty_turn(messages: list[dict[str, Any]] | None) -> None:
+    """Remove a trailing empty assistant turn (and its user prompt) to avoid in-context repetition lock-in."""
+    if not messages:
+        return
+    if messages[-1].get("role") == "assistant":
+        messages.pop()
+        if messages and messages[-1].get("role") == "user":
+            messages.pop()
+
 
 
 class ChunkPlanner:
@@ -144,6 +151,7 @@ class ChunkPlanner:
         profile_store: Any | None = None,
         profile_name: str = "",
         ephemeral: bool = False,
+        max_consecutive_empty_turns: int = 5,
     ) -> None:
         self.client = client
         self.overlay = overlay
@@ -199,7 +207,11 @@ class ChunkPlanner:
         self.json_mode = bool(realtime) if json_mode is None else bool(json_mode)
         self._supports_reasoning_effort = True
         self._supports_json_mode = True
+        self._last_capability_key: tuple[str, str] | None = None
         self._model_cooldowns: dict[str, float] = {}
+        self.max_consecutive_empty_turns = max(2, int(max_consecutive_empty_turns))
+        self._empty_retry_level: int = 0
+        self._last_completion_tokens: int = 0
         self.transport = VisionTransport(stream=stream_http, timeout_s=request_timeout_s or (7.5 if realtime else 60))
         self.trace_fn = trace_fn
         self.audio_source = audio_source
@@ -243,8 +255,6 @@ class ChunkPlanner:
     def _resolve_system_prompt(self, *, goal: str, mode: str, digest: str) -> tuple[str, list[str]]:
         if self.prompt_profile == "legacy":
             return (LIVE_PROMPT if self.realtime else CHUNK_SYSTEM_PROMPT) + REACTION_PROMPT, ["legacy"]
-        if (self.realtime or self.profile == "realtime") and self.prompt_profile == "auto":
-            return LIVE_PROMPT + REACTION_PROMPT, ["realtime_live"]
         win_title = ""
         hypr = getattr(self.client, "hypr", None)
         if hypr is not None and getattr(hypr, "available", False):
@@ -258,13 +268,14 @@ class ChunkPlanner:
             eff_profile = "desktop"
         else:
             eff_profile = "auto"
+        safe_win_title = _wrap_untrusted_text(win_title) if win_title else ""
         return build_desktop_system_prompt(
             goal=goal,
-            window_title=win_title,
+            window_title=safe_win_title,
             digest=digest,
             mode=mode,
             profile=eff_profile,
-            realtime=(self.profile == "realtime" and self.realtime),
+            realtime=(self.prompt_profile == "realtime-bench" and self.realtime),
         )
 
     async def _handle_thought_speculation(self, chunk: str, digest: str) -> None:
@@ -325,7 +336,9 @@ class ChunkPlanner:
                     timeout=3.0,
                 )
                 if resp.status_code == 429:
-                    self._model_cooldowns[m] = time.monotonic() + 12.0
+                    self._model_cooldowns[m] = time.monotonic() + clamp_rate_limit_cooldown(
+                        _parse_retry_after(resp.headers.get("retry-after"))
+                    )
                     continue
                 if resp.status_code in (500, 502, 503, 504):
                     self._model_cooldowns[m] = time.monotonic() + 8.0
@@ -337,7 +350,7 @@ class ChunkPlanner:
                 raw = _extract_text_from_content(data["choices"][0]["message"]["content"])
                 return _extract_json_object(raw)
             except Exception as exc:
-                _log.debug("ignored fallback error in chunk_planner:%d: %s", 338, exc)
+                _log.debug("ignored fallback error in chunk_planner._quick_classify_image: %s", exc)
                 continue
         return None
 
@@ -356,7 +369,7 @@ class ChunkPlanner:
                 if parts.scheme in ("http", "https") and parts.netloc:
                     await asyncio.wait_for(self._session.head(f"{parts.scheme}://{parts.netloc}/"), timeout=1.5)
             except Exception as exc:
-                _log.debug("ignored fallback error in chunk_planner:%d: %s", 356, exc)
+                _log.debug("ignored fallback error in chunk_planner.__aenter__: %s", exc)
                 pass
         return self
 
@@ -387,118 +400,22 @@ class ChunkPlanner:
         source_jpeg: bytes | None = None,
     ) -> None:
         """Apply optional memory_set / memory_delete / memory_pin_crop / memory_recall updates."""
-        mem_del = plan_obj.get("memory_delete")
-        if isinstance(mem_del, list):
-            for k in mem_del:
-                if isinstance(k, bool) or k is None or isinstance(k, (dict, list)):
-                    continue
-                ks = normalize_key(k if isinstance(k, str) else str(k))
-                if ks:
-                    self.working_memory.pop(ks, None)
-                    self.visual_memory.delete(ks)
-        mem_unpin = plan_obj.get("memory_unpin")
-        if isinstance(mem_unpin, list):
-            for k in mem_unpin:
-                ks = normalize_key(k)
-                if ks:
-                    self.visual_memory.delete(ks)
-        mem_set = plan_obj.get("memory_set")
-        if isinstance(mem_set, dict):
-            for k, v in mem_set.items():
-                ks = normalize_key(k if isinstance(k, str) else str(k))
-                if not ks:
-                    continue
-                if v is None:
-                    self.working_memory.pop(ks, None)
-                elif isinstance(v, (str, int, float, bool)):
-                    self.working_memory[ks] = v if not isinstance(v, str) else v[:240]
-                else:
-                    self.working_memory[ks] = json.dumps(v, ensure_ascii=False)[:240]
-            while len(self.working_memory) > 24:
-                oldest = next(iter(self.working_memory))
-                self.working_memory.pop(oldest, None)
-
-        crop_src = self._last_ungridded_jpeg if source_jpeg is None else source_jpeg
-        pin_crops = plan_obj.get("memory_pin_crop")
-        if isinstance(pin_crops, list) and crop_src:
-            for entry in pin_crops:
-                if not isinstance(entry, dict):
-                    continue
-                ks = normalize_key(entry.get("key"))
-                if not ks:
-                    continue
-                box = entry.get("box")
-                note = entry.get("note", "")
-                note_s = note if isinstance(note, str) else ("" if note is None else str(note))
-                self.visual_memory.pin_crop(ks, crop_src, box, note=note_s)
-
-        raw_recall = plan_obj.get("memory_recall")
-        if isinstance(raw_recall, list) and self.visual_memory.max_items > 0:
-            recall_cap = max(12, self.visual_memory.max_items)
-            req_keys: list[str] = []
-            seen_recall: set[str] = set()
-            for k in raw_recall:
-                nk = normalize_key(k)
-                if nk and nk not in seen_recall:
-                    seen_recall.add(nk)
-                    req_keys.append(nk)
-                    if len(req_keys) >= recall_cap:
-                        break
-            self._pending_visual_recall = req_keys or None
-        else:
-            self._pending_visual_recall = None
+        apply_memory_updates(self, plan_obj, source_jpeg=source_jpeg)
 
     def _has_fresh_pending_visual_recall(self) -> bool:
         """True only when pending recall resolves to pinned items different from the previous turn's sheet."""
-        if not self._pending_visual_recall or not self.visual_memory:
-            return False
-        resolved = tuple(it.key for it in self.visual_memory.select_items(self._pending_visual_recall))
-        return bool(resolved) and resolved != self._last_delivered_recall_keys
+        return has_fresh_pending_visual_recall(self)
 
     def _format_working_memory(self) -> str:
-        if not self.working_memory:
-            return ""
-        return "[Pinned Working Memory]:\n" + json.dumps(self.working_memory, ensure_ascii=False)
+        return format_working_memory(self)
 
     def _prepare_visual_memory_payload(self) -> tuple[bytes, str]:
         """Return (recall_sheet_jpeg, description_lines) for active/requested pinned visual crops."""
-        if not self.visual_memory:
-            self._last_delivered_recall_keys = ()
-            return b"", ""
-        recall_keys = self._pending_visual_recall
-        selected = self.visual_memory.select_items(recall_keys)
-        sheet_jpeg = self.visual_memory.compose_recall_sheet(keys=recall_keys)
-        self._last_delivered_recall_keys = tuple(it.key for it in selected) if sheet_jpeg else ()
-        all_desc = self.visual_memory.describe_items()
-        if recall_keys:
-            matched_keys = [it.key for it in selected]
-            if matched_keys:
-                header = f"Showing recalled crops: {', '.join(matched_keys)}"
-            else:
-                header = f"Requested recall keys not found ({', '.join(recall_keys)}); available crops:"
-            return sheet_jpeg, f"{header}\n{all_desc}"
-        return sheet_jpeg, all_desc
+        return prepare_visual_memory_payload(self)
 
     def _recent_speech_onsets(self) -> list[tuple[float, float, str]]:
         """Return recent (perf_mono_ms, age_s, text) tuples from audio_source for audio-visual alignment."""
-        src = self.audio_source
-        if src is None or not hasattr(src, "speech_since"):
-            return []
-        try:
-            events = [e for e in src.speech_since(0) if not getattr(e, "partial", False)]
-        except Exception as exc:
-            _log.debug("ignored fallback error in chunk_planner:%d: %s", 486, exc)
-            return []
-        if not events:
-            return []
-        now_mono = time.monotonic()
-        now_perf_ms = monotonic_ms()
-        out: list[tuple[float, float, str]] = []
-        for ev in events[-8:]:
-            age_s = max(0.0, now_mono - float(ev.onset))
-            if age_s <= 20.0:
-                out.append((now_perf_ms - age_s * 1000.0, age_s, str(ev.text)))
-        return out
+        return recent_speech_onsets(self)
 
     def _pop_transient_strip(
         self,
@@ -506,26 +423,7 @@ class ChunkPlanner:
         *,
         speech_onsets: list[tuple[float, float, str]] | None = None,
     ) -> tuple[bytes, list[tuple[int, float, str]]]:
-        vs = self._visual_stream
-        if vs is None:
-            return b"", []
-        pinned = [ts for ts, _age, _txt in (speech_onsets or [])]
-        max_f = 6 if self.realtime else 3
-        transient = vs.pop_transient_keyframes(
-            current_jpeg,
-            max_frames=max_f,
-            pinned_mono_ms=pinned or None,
-        )
-        vs.note_reference_frame(current_jpeg)
-        if not transient:
-            return b"", []
-        now_ms = monotonic_ms()
-        strip = compose_keyframe_strip(transient, now_mono_ms=now_ms, max_frames=max_f, tile_width=440)
-        meta = [
-            (idx + 1, max(0.0, (now_ms - kf.mono_ms) / 1000.0), kf.tag)
-            for idx, kf in enumerate(transient)
-        ]
-        return strip, meta
+        return pop_transient_strip(self, current_jpeg, speech_onsets=speech_onsets)
 
     def steer(self, message: str) -> None:
         self.actor.steer(message)
@@ -640,62 +538,19 @@ class ChunkPlanner:
 
     async def _collect_context_digest(self, region: tuple[int, int, int, int] | None) -> str:
         """Optionally collect compact structured CDP/AT-SPI context for the planner (capped to 1800 chars)."""
-        fn = self.context_digest_fn
-        if fn is None:
-            return ""
-        try:
-            res = fn(region)
-            if asyncio.iscoroutine(res):
-                res = await res
-            txt = str(res or "").strip()
-            return txt[:1800]
-        except Exception as exc:
-            _log.debug("ignored fallback error in chunk_planner:%d: %s", 648, exc)
-            return ""
+        return await collect_context_digest(self, region)
 
     async def _collect_audio_context(self) -> str:
         """Optionally collect recent live desktop/seat audio transcript (capped to 1200 chars)."""
-        fn = self.audio_context_fn
-        if fn is None:
-            return ""
-        try:
-            res = fn()
-            if asyncio.iscoroutine(res):
-                res = await res
-            txt = str(res or "").strip()
-            return txt[:1200]
-        except Exception as exc:
-            _log.debug("ignored fallback error in chunk_planner:%d: %s", 662, exc)
-            return ""
+        return await collect_audio_context(self)
 
     def _render_app_memory_block(self, goal: str, *, digest: str = "") -> str:
         """Render optional bounded AppMemoryStore hint block (<250 tokens)."""
-        if self.app_memory is None:
-            return ""
-        try:
-            app_class = self._infer_app_class(digest)
-            return str(
-                self.app_memory.render_memory_block(
-                    app_class=app_class,
-                    query=goal,
-                    max_tokens=200,
-                )
-                or ""
-            )
-        except Exception as exc:
-            _log.debug("ignored fallback error in chunk_planner:%d: %s", 679, exc)
-            return ""
+        return render_app_memory_block(self, goal, digest=digest)
 
     @staticmethod
     def _infer_app_class(digest: str) -> str:
-        for line in (digest or "").splitlines():
-            low = line.lower()
-            if "window:" in low or "app:" in low or "class:" in low:
-                _, _, rhs = line.partition(":")
-                tok = rhs.strip().split()[0] if rhs.strip() else ""
-                if tok:
-                    return tok.lower()[:48]
-        return ""
+        return infer_app_class(digest)
 
     async def _plan_chunk_with_cli(
         self,
@@ -710,228 +565,11 @@ class ChunkPlanner:
         reflection_hint: str = "",
     ) -> tuple[dict[str, Any] | None, str, bool]:
         """Zero-API-key planner delegating to local authenticated claude/codex/opencode/agy CLI (DeskDive #307)."""
-        raw_jpeg = await self.actor._capture_masked(region=region)
-        self._last_ungridded_jpeg = raw_jpeg
-        strip_jpeg, _strip_meta = self._pop_transient_strip(raw_jpeg, speech_onsets=self._recent_speech_onsets())
-        recall_jpeg, visual_mem_txt = self._prepare_visual_memory_payload()
-        use_grid = (
-            self.coordinate_grid is True
-            or (self.coordinate_grid == "auto" and self.context_digest_fn is None)
+        return await plan_chunk_with_cli(
+            self, cli_name, cli_path, goal,
+            mode=mode, region=region, history=history,
+            digest=digest, reflection_hint=reflection_hint,
         )
-        jpeg = draw_coordinate_grid(raw_jpeg) if use_grid else raw_jpeg
-        hist_txt = "\n".join(f"- {h}" for h in history[-8:]) if history else "(none)"
-        img_path = ""
-        strip_path = ""
-        recall_path = ""
-        try:
-            with tempfile.NamedTemporaryFile(prefix="seatbox-plan-", suffix=".jpg", delete=False) as tf:
-                img_path = tf.name
-                tf.write(jpeg)
-            if strip_jpeg:
-                with tempfile.NamedTemporaryFile(prefix="seatbox-strip-", suffix=".jpg", delete=False) as sf:
-                    strip_path = sf.name
-                    sf.write(strip_jpeg)
-            if recall_jpeg:
-                with tempfile.NamedTemporaryFile(prefix="seatbox-recall-", suffix=".jpg", delete=False) as rf:
-                    recall_path = rf.name
-                    rf.write(recall_jpeg)
-            mem_txt = self._format_working_memory()
-            system_prompt, addenda_names = self._resolve_system_prompt(goal=goal, mode=mode, digest=digest)
-            turn_parts = [
-                f"Mode: {mode}\nGoal: {goal}",
-                f"Previous rounds:\n{hist_txt}",
-            ]
-            if mem_txt:
-                turn_parts.append(mem_txt)
-            if visual_mem_txt:
-                if recall_path:
-                    turn_parts.append(f"[Pinned Visual Memory] (contact sheet path: {recall_path}):\n{visual_mem_txt}")
-                else:
-                    turn_parts.append(f"[Pinned Visual Memory]:\n{visual_mem_txt}")
-            if strip_path:
-                turn_parts.append(
-                    f"Recent transient screen changes strip path: {strip_path}\n"
-                    "(Shows brief flash reveals/overlays captured T-X.Xs before the current screen while the previous turn ran.)"
-                )
-            if digest:
-                turn_parts.append(f"Structured UI digest:\n{digest}")
-            app_mem_txt = self._render_app_memory_block(goal, digest=digest)
-            if app_mem_txt:
-                turn_parts.append(app_mem_txt)
-            if reflection_hint:
-                turn_parts.append(f"Reflection note: {reflection_hint}")
-            turn_parts.append("Inspect the attached screenshot(s) and return ONLY the JSON object.")
-
-            # Phase 1: Warm persistent BYOS CLI session (0ms cold start, cli_isolation, streaming deltas, token/turn rollover)
-            can_use_warm = (
-                self.warm_cli
-                and cli_name in WARM_PROVIDER_ORDER
-                and (self._warm_pool is not None or (bool(cli_path) and Path(cli_path).is_file()))
-            )
-            if can_use_warm:
-                try:
-                    pool = self._warm_pool or get_warm_provider_pool(isolated=self.cli_isolation)
-                    if self.session_store is not None and pool.session_store is None:
-                        pool.session_store = self.session_store
-                    if self.profile_store is not None and pool.profile_store is None:
-                        pool.profile_store = self.profile_store
-                    if self.profile_name:
-                        pool.set_profile(self.profile_name)
-                    img_list = [p for p in (img_path, strip_path, recall_path) if p]
-                    steps_parser = StepsFirstActionParser()
-                    stall_guard = ThinkingStallGuard(effort=str(self.reasoning_effort or "low"))
-                    t_turn = monotonic_ms()
-                    first_action_ms = 0.0
-
-                    async def _on_delta(delta: TurnDelta) -> None:
-                        nonlocal first_action_ms
-                        if delta.kind == "thought":
-                            if self.thought_speculator is not None:
-                                await self._handle_thought_speculation(delta.text, digest)
-                            if stall_guard.observe("thought", delta.text):
-                                await pool.cancel_active(cli_name)
-                                raise ThinkingStallError(
-                                    f"ThinkingStall ({stall_guard.thinking_ms:.0f}ms) on {cli_name}"
-                                )
-                        else:
-                            stall_guard.observe("text", delta.text)
-                            emitted = steps_parser.feed(delta.text)
-                            if emitted and first_action_ms == 0.0:
-                                first_action_ms = round(monotonic_ms() - t_turn, 2)
-
-                    warm_res = await pool.send_turn(
-                        cli_name,
-                        WarmTurnRequest(
-                            prompt="\n\n".join(turn_parts),
-                            system_prompt=system_prompt,
-                            image_paths=img_list,
-                            model=self.planner_model,
-                            effort=str(self.reasoning_effort or "low"),
-                            new_session=(not history),
-                            codex_fast=self.codex_fast,
-                            timeout_s=60.0,
-                        ),
-                        executable=cli_path,
-                        on_delta=_on_delta,
-                        turn_summary_hint=goal[:120],
-                        session_id=self.session_id or None,
-                        goal_hint=goal[:200],
-                    )
-                    self._last_warm_meta = {
-                        "warm_cli_hit": warm_res.warm_session_hit,
-                        "compaction_rollover_ms": warm_res.rollover_ms,
-                        "thinking_ms": warm_res.thinking_ms,
-                        "first_action_ms": first_action_ms or warm_res.first_token_ms,
-                        "prompt_addenda": addenda_names,
-                        "context_ratio": warm_res.context_ratio,
-                        "context_used_tokens": warm_res.context_used_tokens,
-                        "context_window_tokens": warm_res.context_window_tokens,
-                    }
-                    parsed = _extract_json_object(warm_res.text)
-                    if parsed is not None:
-                        return parsed, "", bool(strip_jpeg)
-                except ThinkingStallError as exc:
-                    return None, f"thinking_stall:{cli_name}:{exc}", bool(strip_jpeg)
-                except Exception as exc:
-                    _log.debug("ignored fallback error in chunk_planner:%d: %s", 828, exc)
-                    # Cleanly fall back to legacy one-shot CLI invocation if warm transport unavailable
-                    pass
-
-            parts = [
-                system_prompt,
-                f"Screen screenshot path: {img_path}",
-                *turn_parts,
-            ]
-            prompt = "\n\n".join(parts)
-            fallback_cmd: list[str] | None = None
-            if cli_name == "claude":
-                cmd = [cli_path, "-p", prompt, "--output-format", "text"]
-            elif cli_name == "codex":
-                img_args = ["-i", img_path]
-                if strip_path:
-                    img_args += ["-i", strip_path]
-                if recall_path:
-                    img_args += ["-i", recall_path]
-                fallback_cmd = [
-                    cli_path,
-                    "exec",
-                    "--skip-git-repo-check",
-                    "--ephemeral",
-                    "-s",
-                    "read-only",
-                    *img_args,
-                    "--",
-                    prompt,
-                ]
-                cmd = [
-                    cli_path,
-                    "exec",
-                    "--skip-git-repo-check",
-                    "--ephemeral",
-                    "-s",
-                    "read-only",
-                    *img_args,
-                    "--ignore-user-config",
-                    "--ignore-rules",
-                    "--effort",
-                    "low",
-                    "--no-read-memories",
-                    "--no-subagents",
-                    "--disable",
-                    "hooks",
-                    "--web-search",
-                    "disabled",
-                    "-C",
-                    str(Path(img_path).parent),
-                    "--",
-                    prompt,
-                ]
-            elif cli_name == "agy":
-                cmd = [
-                    cli_path,
-                    "-p",
-                    prompt,
-                    "--output-format",
-                    "text",
-                    "--effort",
-                    "low",
-                    "--disable-slash-commands",
-                    "--add-dir",
-                    str(Path(img_path).parent),
-                ]
-            else:
-                cmd = [cli_path, "run", prompt]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60.0)
-            raw = stdout.decode("utf-8", errors="replace").strip()
-            err_raw = stderr.decode("utf-8", errors="replace").strip()
-            if proc.returncode != 0 and not raw and fallback_cmd is not None and "unexpected argument" in err_raw.lower():
-                proc = await asyncio.create_subprocess_exec(
-                    *fallback_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60.0)
-                raw = stdout.decode("utf-8", errors="replace").strip()
-                err_raw = stderr.decode("utf-8", errors="replace").strip()
-            if proc.returncode != 0 and not raw:
-                err_s = err_raw[:160]
-                return None, f"cli_planner_failed:{cli_name}:{err_s}", bool(strip_jpeg)
-            parsed = _extract_json_object(raw)
-            if parsed is None:
-                return None, f"cli_planner_invalid_json:{cli_name}:{raw[:120]}", bool(strip_jpeg)
-            return parsed, "", bool(strip_jpeg)
-        except Exception as exc:
-            return None, f"cli_planner_error:{cli_name}:{type(exc).__name__}:{exc}", bool(strip_jpeg)
-        finally:
-            for p in (img_path, strip_path, recall_path):
-                if p:
-                    with contextlib.suppress(OSError):
-                        os.unlink(p)
 
     async def _plan_chunk_with_llm(
         self,
@@ -946,283 +584,15 @@ class ChunkPlanner:
         last_feedback: str = "",
         reflection_hint: str = "",
     ) -> tuple[dict[str, Any] | None, str, str, int, int, bool]:
-        digest = await self._collect_context_digest(region)
-        dsp = getattr(self.audio_source, "dsp", None)
-        if dsp is not None:
-            digest = (digest + "\n" + dsp.summary()).strip()
-        audio_txt = await self._collect_audio_context()
-        if audio_txt:
-            all_lines = [ln.strip() for ln in audio_txt.splitlines() if ln.strip()]
-            new_lines = [ln for ln in all_lines if ln not in self._seen_audio_lines]
-            self._seen_audio_lines.update(all_lines)
-            if len(self._seen_audio_lines) > 256:
-                self._seen_audio_lines = set(all_lines)
-            if new_lines:
-                audio_block = (
-                    "[NEW SPOKEN INSTRUCTION — ACT IMMEDIATELY]:\n"
-                    + "\n".join(new_lines)
-                    + "\n[Live Audio Transcript]:\n"
-                    + audio_txt
-                )
-            else:
-                audio_block = f"[Live Audio Transcript]:\n{audio_txt}"
-            digest = f"{digest}\n{audio_block}".strip() if digest else audio_block
-        endpoint = normalize_pointing_url(self.planner_url) if self.planner_url else ""
-        if not endpoint:
-            cli_hit = detect_cli_planner(self.planner_cli)
-            if cli_hit is not None:
-                obj, err, had_strip = await self._plan_chunk_with_cli(
-                    cli_hit[0], cli_hit[1], goal,
-                    mode=mode, region=region, history=history,
-                    digest=digest, reflection_hint=reflection_hint,
-                )
-                return obj, err, "cli_planner", 0, 0, had_strip
-            return None, "no_planner_configured: set SEATBOX_API_BASE + SEATBOX_MODEL or SEATBOX_PLANNER_CLI=auto", "chunk_planner", 0, 0, False
-        model = self.planner_model or "qwen3-vl:2b-instruct"
-        raw_jpeg = await self.actor._capture_masked(region=region)
-        self._last_ungridded_jpeg = raw_jpeg
-        speech_onsets = self._recent_speech_onsets()
-        strip_jpeg, strip_meta = self._pop_transient_strip(raw_jpeg, speech_onsets=speech_onsets)
-        recall_jpeg, visual_mem_txt = self._prepare_visual_memory_payload()
-        self._trace("observation", jpeg=raw_jpeg, strip=strip_jpeg)
-        if strip_meta and speech_onsets:
-            # Align each recent utterance with the nearest numbered tile in the attached strip
-            align_lines: list[str] = []
-            for _ts, age_s, txt in speech_onsets[-4:]:
-                best_idx, best_age, _tag = min(strip_meta, key=lambda m: abs(m[1] - age_s))
-                if abs(best_age - age_s) <= 4.5:
-                    align_lines.append(f'T-{age_s:.1f}s (onset at strip #{best_idx}): "{txt}"')
-            if align_lines:
-                align_block = "[Audio-Visual Timeline Alignment]:\n" + "\n".join(align_lines)
-                digest = f"{digest}\n{align_block}".strip() if digest else align_block
-        use_grid = (
-            self.coordinate_grid is True
-            or (self.coordinate_grid == "auto" and self.context_digest_fn is None)
+        return await plan_chunk_with_llm(
+            self, goal,
+            mode=mode, region=region, history=history, http=http,
+            messages=messages, round_num=round_num,
+            last_feedback=last_feedback, reflection_hint=reflection_hint,
+            detect_cli_planner_fn=detect_cli_planner,
+            prune_prefix_messages_fn=prune_prefix_messages,
+            turn1_checklist=_TURN1_STRATEGY_CHECKLIST,
         )
-        jpeg = draw_coordinate_grid(raw_jpeg) if use_grid else raw_jpeg
-        img_uri = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-        strip_uri = (
-            "data:image/jpeg;base64," + base64.b64encode(strip_jpeg).decode("ascii")
-            if strip_jpeg
-            else ""
-        )
-        recall_uri = (
-            "data:image/jpeg;base64," + base64.b64encode(recall_jpeg).decode("ascii")
-            if recall_jpeg
-            else ""
-        )
-        recall_img_num = 3 if strip_uri else 2
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self.planner_api_key:
-            headers["Authorization"] = f"Bearer {self.planner_api_key}"
-
-        mem_txt = self._format_working_memory()
-        app_mem_txt = self._render_app_memory_block(goal, digest=digest)
-        if app_mem_txt:
-            mem_txt = f"{mem_txt}\n\n{app_mem_txt}".strip() if mem_txt else app_mem_txt
-        system, addenda_names = self._resolve_system_prompt(goal=goal, mode=mode, digest=digest)
-        self._last_warm_meta["prompt_addenda"] = addenda_names
-        use_prefix = self.conversation_mode == "prefix_cache" and messages is not None
-        appended_user = False
-        if use_prefix:
-            assert messages is not None
-            if not messages:
-                messages.append({"role": "system", "content": system})
-            turn_lines = [f"Round {round_num} | Mode: {mode}"]
-            if round_num == 1:
-                turn_lines.append(f"Goal: {goal}")
-                if self.realtime and self.profile == "realtime":
-                    turn_lines.append(_TURN1_STRATEGY_CHECKLIST)
-            if mem_txt:
-                turn_lines.append(mem_txt)
-            if visual_mem_txt:
-                if recall_uri:
-                    turn_lines.append(
-                        f"[Pinned Visual Memory] (contact sheet attached as image {recall_img_num}):\n{visual_mem_txt}"
-                    )
-                else:
-                    turn_lines.append(f"[Pinned Visual Memory]:\n{visual_mem_txt}")
-            if last_feedback:
-                turn_lines.append(f"Previous round outcome: {last_feedback}")
-            if strip_uri:
-                turn_lines.append(
-                    "[Transient screen changes strip attached as image 2: shows brief flash reveals/overlays that appeared T-X.Xs before the current screenshot.]"
-                )
-            if digest:
-                turn_lines.append(f"Structured UI digest:\n{digest}")
-            if reflection_hint:
-                turn_lines.append(f"[Reflect] {reflection_hint}")
-            turn_lines.append("Return ONLY valid JSON for the next chunk.")
-            user_content: list[dict[str, Any]] = [{"type": "image_url", "image_url": {"url": img_uri}}]
-            if strip_uri:
-                user_content.append({"type": "image_url", "image_url": {"url": strip_uri}})
-            if recall_uri:
-                user_content.append({"type": "image_url", "image_url": {"url": recall_uri}})
-            user_content.append({"type": "text", "text": "\n".join(turn_lines)})
-            messages.append({"role": "user", "content": user_content})
-            appended_user = True
-            outbound_messages = prune_prefix_messages(
-                messages,
-                max_in_prefix_images=self.max_in_prefix_images,
-                max_prefix_turns=self.max_prefix_turns,
-            )
-        else:
-            hist_txt = "\n".join(f"- {h}" for h in history[-4:]) if history else "(none)"
-            parts = [f"Mode: {mode}", f"Goal: {goal}", f"Previous rounds:\n{hist_txt}"]
-            if mem_txt:
-                parts.append(mem_txt)
-            if visual_mem_txt:
-                if recall_uri:
-                    parts.append(
-                        f"[Pinned Visual Memory] (contact sheet attached as image {recall_img_num}):\n{visual_mem_txt}"
-                    )
-                else:
-                    parts.append(f"[Pinned Visual Memory]:\n{visual_mem_txt}")
-            if strip_uri:
-                parts.append(
-                    "[Transient screen changes strip attached as image 2: shows brief flash reveals/overlays captured T-X.Xs before the current screen.]"
-                )
-            if digest:
-                parts.append(f"Structured UI digest:\n{digest}")
-            if reflection_hint:
-                parts.append(f"[Reflect] {reflection_hint}")
-            parts.append("Return JSON now.")
-            st_content: list[dict[str, Any]] = [{"type": "image_url", "image_url": {"url": img_uri}}]
-            if strip_uri:
-                st_content.append({"type": "image_url", "image_url": {"url": strip_uri}})
-            if recall_uri:
-                st_content.append({"type": "image_url", "image_url": {"url": recall_uri}})
-            st_content.append({"type": "text", "text": "\n".join(parts)})
-            outbound_messages = [
-                {"role": "system", "content": system},
-                {"role": "user", "content": st_content},
-            ]
-
-        def _rollback_dangling_user() -> None:
-            nonlocal appended_user
-            if appended_user and messages is not None and messages and messages[-1].get("role") == "user":
-                messages.pop()
-                appended_user = False
-
-        total_ptoks = 0
-        total_ctoks = 0
-        recovered_400 = False
-        now_t = time.monotonic()
-        model_chain = [model] + [m for m in self.planner_fallback_models if m != model]
-        # Prefer models not currently in 429 cooldown, while keeping primary as final fallback
-        ready_models = [m for m in model_chain if self._model_cooldowns.get(m, 0.0) <= now_t]
-        ordered_models = ready_models + [m for m in model_chain if m not in ready_models]
-        eff_reasoning = self.reasoning_effort
-        if eff_reasoning == "adaptive":
-            eff_reasoning = "low" if (round_num <= 1 or bool(reflection_hint)) else "none"
-        for attempt in range(2):
-            model_idx = 0
-            payload: dict[str, Any] = {
-                "model": ordered_models[0],
-                "temperature": 0.0,
-                "max_tokens": 1024 if self.realtime else 4096,
-                "messages": outbound_messages,
-            }
-            if eff_reasoning and self._supports_reasoning_effort:
-                payload["reasoning_effort"] = eff_reasoning
-            if self.json_mode and self._supports_json_mode:
-                payload["response_format"] = {"type": "json_object"}
-            try:
-                resp: httpx.Response | None = None
-                for http_try in range(5):
-                    try:
-                        resp, data = await self.transport.send(http, endpoint, headers, payload)
-                    finally:
-                        self._trace("request", **self.transport.last)
-                    if resp.status_code in (429, 502, 503, 504) and http_try < 4:
-                        if resp.status_code == 429:
-                            ra_hdr = resp.headers.get("retry-after", "").strip()
-                            try:
-                                cd = min(30.0, max(8.0, float(ra_hdr))) if ra_hdr else 12.0
-                            except ValueError:
-                                cd = 12.0
-                            self._model_cooldowns[payload["model"]] = time.monotonic() + cd
-                        if model_idx + 1 < len(ordered_models):
-                            model_idx += 1
-                            payload["model"] = ordered_models[model_idx]
-                            continue
-                        if self.realtime:
-                            if resp.status_code == 429 or http_try >= 1:
-                                resp.raise_for_status()
-                            await asyncio.sleep(0.35)
-                            continue
-                        ra = resp.headers.get("retry-after", "").strip()
-                        try:
-                            wait_s = min(15.0, max(1.0, float(ra))) if ra else min(10.0, 1.5 * (2 ** http_try))
-                        except ValueError:
-                            wait_s = min(10.0, 1.5 * (2 ** http_try))
-                        await asyncio.sleep(wait_s)
-                        continue
-                    if resp.status_code == 400 and (
-                        "reasoning_effort" in payload or "response_format" in payload
-                    ):
-                        # Strip optional latency/JSON params if upstream rejects them and retry immediately
-                        if "reasoning_effort" in payload:
-                            payload.pop("reasoning_effort", None)
-                            self._supports_reasoning_effort = False
-                        if "response_format" in payload:
-                            payload.pop("response_format", None)
-                            self._supports_json_mode = False
-                        continue
-                    if (
-                        resp.status_code == 400
-                        and not recovered_400
-                        and use_prefix
-                        and messages is not None
-                        and len(outbound_messages) > 2
-                    ):
-                        # Upstream rejected long/multimodal prefix -> compact aggressively and retry once
-                        recovered_400 = True
-                        outbound_messages = prune_prefix_messages(
-                            messages,
-                            max_in_prefix_images=1,
-                            max_prefix_turns=3,
-                            flatten_text_only=True,
-                        )
-                        payload["messages"] = outbound_messages
-                        continue
-                    resp.raise_for_status()
-                    break
-                assert resp is not None
-                resp.raise_for_status()
-                ptoks, ctoks = extract_prompt_cache_usage(data)
-                total_ptoks += ptoks
-                total_ctoks += ctoks
-                raw = _extract_text_from_content(data["choices"][0]["message"]["content"])
-                parsed = _extract_json_object(raw)
-                if parsed is not None:
-                    if use_prefix and messages is not None:
-                        messages.append({"role": "assistant", "content": raw})
-                        appended_user = False
-                        _compact_prefix_history(messages, max_in_prefix_images=self.max_in_prefix_images)
-                    return parsed, "", "chunk_planner", total_ptoks, total_ctoks, bool(strip_jpeg)
-                # Resilient 1-retry repair on malformed JSON (MiniSeatbox #95)
-                if attempt == 0:
-                    repair_msgs = list(outbound_messages) + [
-                        {"role": "assistant", "content": raw},
-                        {
-                            "role": "user",
-                            "content": 'Your reply was not valid JSON. Return ONLY a JSON object with keys "done", "reply", and "steps".',
-                        },
-                    ]
-                    outbound_messages = repair_msgs
-                    continue
-                _rollback_dangling_user()
-                return None, f"planner_invalid_json:{raw[:120]}", "chunk_planner", total_ptoks, total_ctoks, bool(strip_jpeg)
-            except asyncio.CancelledError:
-                _rollback_dangling_user()
-                raise
-            except Exception as exc:
-                _rollback_dangling_user()
-                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else ""
-                return None, f"planner_error:{type(exc).__name__}:{status}", "chunk_planner", total_ptoks, total_ctoks, bool(strip_jpeg)
-        _rollback_dangling_user()
-        return None, "planner_invalid_json:empty", "chunk_planner", total_ptoks, total_ctoks, bool(strip_jpeg)
 
     async def execute(
         self,
@@ -1350,11 +720,15 @@ class ChunkPlanner:
             total_kv = 0
             total_ptoks = 0
             total_ctoks = 0
+            total_out_toks = 0
             planner_calls = 0
             rounds_exec = 0
             reflect_triggers = 0
             transient_strips = 0
             stall_count = 0
+            consecutive_empty_turns = 0
+            total_empty_turns = 0
+            self._empty_retry_level = 0
             last_step_sig = ""
             last_feedback = ""
             pending_reflect = ""
@@ -1377,8 +751,11 @@ class ChunkPlanner:
                     "kv_cache_hits": total_kv,
                     "prompt_tokens": total_ptoks,
                     "cached_prompt_tokens": total_ctoks,
+                    "completion_tokens": total_out_toks,
                     "kv_cache_hit_rate": _hit_rate(),
                     "reflection_triggers": reflect_triggers,
+                    "consecutive_empty_turns": consecutive_empty_turns,
+                    "total_empty_turns": total_empty_turns,
                     "transient_strips_attached": transient_strips,
                     "working_memory_keys": len(self.working_memory),
                     "visual_memory_keys": len(self.visual_memory),
@@ -1408,12 +785,34 @@ class ChunkPlanner:
                 planner_calls += 1
                 total_ptoks += ptoks
                 total_ctoks += ctoks
+                total_out_toks += int(self._last_completion_tokens)
                 if had_strip:
                     transient_strips += 1
                 _sync_telemetry()
+                _plan_raw_steps_cand = (plan_obj or {}).get("steps")
+                _plan_raw_steps: list[Any] = _plan_raw_steps_cand if isinstance(_plan_raw_steps_cand, list) else []
+                _plan_done = bool((plan_obj or {}).get("done")) if plan_obj is not None else False
+                _parsed_steps_for_trace: list[ActorStep] | None = None
+                _parse_failed_for_trace = False
+                if plan_obj is not None:
+                    try:
+                        _parsed_steps_for_trace = _parse_steps_list(_plan_raw_steps, region)
+                    except (TypeError, ValueError, OverflowError):
+                        _parsed_steps_for_trace = []
+                        _parse_failed_for_trace = True
+                _empty_steps_norm = _parsed_steps_for_trace is not None and len(_parsed_steps_for_trace) == 0
+                _is_empty_nondone = (_empty_steps_norm and not _plan_done) or _parse_failed_for_trace
                 self._trace("plan", latency_ms=round(monotonic_ms() - turn_start, 2),
                             round=rnd, route=route_used, ok=plan_obj is not None,
-                            kinds=[str(s.get("kind", "")) for s in ((plan_obj or {}).get("steps") or []) if isinstance(s, dict)])
+                            done=_plan_done, empty_steps=_empty_steps_norm,
+                            completion_tokens=total_out_toks,
+                            consecutive_empty_turns=(
+                                consecutive_empty_turns + 1 if (_is_empty_nondone and not self.realtime) else 0
+                            ),
+                            total_empty_turns=(
+                                total_empty_turns + 1 if (_is_empty_nondone and not self.realtime) else total_empty_turns
+                            ),
+                            kinds=[str(s.get("kind", "")) for s in _plan_raw_steps if isinstance(s, dict)])
                 if self._cancel.is_set():
                     return DoResult(ok=False, status="aborted", mode=eff_mode, route=route_used,
                                     total_ms=round(monotonic_ms() - t0, 2))
@@ -1433,6 +832,7 @@ class ChunkPlanner:
                         rounds_executed=rounds_exec,
                         prompt_tokens=total_ptoks,
                         cached_prompt_tokens=total_ctoks,
+                        completion_tokens=total_out_toks,
                         kv_cache_hit_rate=_hit_rate(),
                         warm_cli_hit=bool(self._last_warm_meta.get("warm_cli_hit", False)),
                         compaction_rollover_ms=float(self._last_warm_meta.get("compaction_rollover_ms", 0.0)),
@@ -1450,13 +850,57 @@ class ChunkPlanner:
                 self._apply_memory_updates(plan_obj, source_jpeg=self._last_ungridded_jpeg)
                 _sync_telemetry()
                 last_reply = str(plan_obj.get("reply") or "")
-                raw_steps = plan_obj.get("steps") if isinstance(plan_obj.get("steps"), list) else []
+                raw_steps_cand = plan_obj.get("steps")
+                raw_steps: list[Any] = raw_steps_cand if isinstance(raw_steps_cand, list) else []
                 try:
                     steps = _parse_steps_list(raw_steps, region)
                 except (TypeError, ValueError, OverflowError):
+                    if not self.realtime:
+                        consecutive_empty_turns += 1
+                        total_empty_turns += 1
+                        self._empty_retry_level = consecutive_empty_turns
+                        _sync_telemetry()
+                        if consecutive_empty_turns >= self.max_consecutive_empty_turns:
+                            err_msg = (
+                                f"empty_plan_loop: {consecutive_empty_turns} consecutive invalid/empty turns "
+                                f"(total_empty={total_empty_turns})"
+                            )
+                            if self.overlay is not None:
+                                await self.overlay.status("error", err_msg)
+                            return DoResult(
+                                ok=False,
+                                status="empty_plan_loop",
+                                error=err_msg,
+                                mode=eff_mode,
+                                route=route_used,
+                                reply=last_reply,
+                                total_ms=round(monotonic_ms() - t0, 2),
+                                planner_calls=planner_calls,
+                                clicks_executed=total_clicks,
+                                fast_ocr_hits=total_ocr,
+                                vlm_calls=total_vlm,
+                                kv_cache_hits=total_kv,
+                                conversation_mode=self.conversation_mode,
+                                rounds_executed=rounds_exec,
+                                prompt_tokens=total_ptoks,
+                                cached_prompt_tokens=total_ctoks,
+                                completion_tokens=total_out_toks,
+                                kv_cache_hit_rate=_hit_rate(),
+                                reflection_triggers=reflect_triggers,
+                                transient_strips_attached=transient_strips,
+                                working_memory=dict(self.working_memory),
+                                planned_steps=all_planned,
+                                effect_warnings=all_warnings,
+                                profile=self.profile,
+                            )
                     last_feedback = "Invalid action fields. Check numeric types and required parameters."
                     continue
                 all_planned.extend(s for s in raw_steps if isinstance(s, dict))
+
+                if steps or bool(plan_obj.get("done")):
+                    consecutive_empty_turns = 0
+                    self._empty_retry_level = 0
+                    _sync_telemetry()
 
                 if bool(plan_obj.get("done")) and not steps:
                     if self.overlay is not None:
@@ -1477,6 +921,7 @@ class ChunkPlanner:
                         rounds_executed=rounds_exec,
                         prompt_tokens=total_ptoks,
                         cached_prompt_tokens=total_ctoks,
+                        completion_tokens=total_out_toks,
                         kv_cache_hit_rate=_hit_rate(),
                         warm_cli_hit=bool(self._last_warm_meta.get("warm_cli_hit", False)),
                         compaction_rollover_ms=float(self._last_warm_meta.get("compaction_rollover_ms", 0.0)),
@@ -1514,6 +959,7 @@ class ChunkPlanner:
                         rounds_executed=rounds_exec,
                         prompt_tokens=total_ptoks,
                         cached_prompt_tokens=total_ctoks,
+                        completion_tokens=total_out_toks,
                         kv_cache_hit_rate=_hit_rate(),
                         warm_cli_hit=bool(self._last_warm_meta.get("warm_cli_hit", False)),
                         compaction_rollover_ms=float(self._last_warm_meta.get("compaction_rollover_ms", 0.0)),
@@ -1529,15 +975,74 @@ class ChunkPlanner:
                     )
 
                 if not steps and not bool(plan_obj.get("done")) and not self.realtime and not self._has_fresh_pending_visual_recall():
+                    consecutive_empty_turns += 1
+                    total_empty_turns += 1
+                    self._empty_retry_level = consecutive_empty_turns
                     stall_count += 1
                     reflect_triggers += 1
-                    last_feedback = "status=empty_plan, clicks=0 (zero actions returned with done=false)"
-                    history.append(f"Round {rnd} {last_feedback}")
-                    pending_reflect = (
-                        "Your previous turn returned zero actions (empty 'steps' array) with done=false. "
-                        "Emit concrete UI actions (click, fill_many, select_option, scroll, or hotkey) to finish the task, "
-                        "or set done=true only once every requirement is complete."
+                    _drop_last_empty_turn(conv_messages)
+                    _sync_telemetry()
+                    last_feedback = (
+                        f"status=empty_plan, clicks=0 (empty turn #{consecutive_empty_turns}/"
+                        f"{self.max_consecutive_empty_turns} with done=false)"
                     )
+                    history.append(f"Round {rnd} {last_feedback}")
+                    if consecutive_empty_turns >= self.max_consecutive_empty_turns:
+                        err_msg = (
+                            f"empty_plan_loop: {consecutive_empty_turns} consecutive empty non-done turns "
+                            f"(total_empty={total_empty_turns})"
+                        )
+                        if self.overlay is not None:
+                            await self.overlay.status("error", err_msg)
+                        return DoResult(
+                            ok=False,
+                            status="empty_plan_loop",
+                            error=err_msg,
+                            mode=eff_mode,
+                            route=route_used,
+                            reply=last_reply,
+                            total_ms=round(monotonic_ms() - t0, 2),
+                            planner_calls=planner_calls,
+                            clicks_executed=total_clicks,
+                            fast_ocr_hits=total_ocr,
+                            vlm_calls=total_vlm,
+                            kv_cache_hits=total_kv,
+                            conversation_mode=self.conversation_mode,
+                            rounds_executed=rounds_exec,
+                            prompt_tokens=total_ptoks,
+                            cached_prompt_tokens=total_ctoks,
+                            completion_tokens=total_out_toks,
+                            kv_cache_hit_rate=_hit_rate(),
+                            warm_cli_hit=bool(self._last_warm_meta.get("warm_cli_hit", False)),
+                            compaction_rollover_ms=float(self._last_warm_meta.get("compaction_rollover_ms", 0.0)),
+                            thinking_ms=float(self._last_warm_meta.get("thinking_ms", 0.0)),
+                            first_action_ms=float(self._last_warm_meta.get("first_action_ms", 0.0)),
+                            prompt_addenda=list(self._last_warm_meta.get("prompt_addenda") or []),
+                            reflection_triggers=reflect_triggers,
+                            transient_strips_attached=transient_strips,
+                            working_memory=dict(self.working_memory),
+                            planned_steps=all_planned,
+                            effect_warnings=all_warnings,
+                            profile=self.profile,
+                            transport=self.transport_kind,
+                            capabilities=list(self.capabilities),
+                        )
+                    if consecutive_empty_turns == 1:
+                        pending_reflect = (
+                            "Your previous turn returned zero actions (empty 'steps' array) with done=false. "
+                            'Return valid JSON matching {"steps":[{"kind":"click","target":"<label or @xy:X,Y>"}],'
+                            '"done":false,"reply":"short reason"} using one or more of: '
+                            "click, fill_many, select_option, scroll, hotkey, wait_settle; "
+                            'or return {"steps":[],"done":true,"reply":"<verification evidence>"} if complete.'
+                        )
+                    else:
+                        pending_reflect = (
+                            f"Escalation (consecutive empty turn {consecutive_empty_turns}): "
+                            "Your last replies had empty 'steps' arrays with done=false. "
+                            'Do NOT return an empty list again. Emit at least one concrete step right now '
+                            '(e.g. {"kind":"scroll","scroll_dy":450} or clicking the next visible control), '
+                            'or set "done":true ONLY with concrete verification evidence.'
+                        )
                     continue
 
                 if not steps and self.realtime and not bool(plan_obj.get("done")) and not self._has_fresh_pending_visual_recall():
@@ -1601,6 +1106,7 @@ class ChunkPlanner:
                         rounds_executed=rounds_exec,
                         prompt_tokens=total_ptoks,
                         cached_prompt_tokens=total_ctoks,
+                        completion_tokens=total_out_toks,
                         kv_cache_hit_rate=_hit_rate(),
                         warm_cli_hit=bool(self._last_warm_meta.get("warm_cli_hit", False)),
                         compaction_rollover_ms=float(self._last_warm_meta.get("compaction_rollover_ms", 0.0)),
@@ -1639,6 +1145,7 @@ class ChunkPlanner:
                         rounds_executed=rounds_exec,
                         prompt_tokens=total_ptoks,
                         cached_prompt_tokens=total_ctoks,
+                        completion_tokens=total_out_toks,
                         kv_cache_hit_rate=_hit_rate(),
                         warm_cli_hit=bool(self._last_warm_meta.get("warm_cli_hit", False)),
                         compaction_rollover_ms=float(self._last_warm_meta.get("compaction_rollover_ms", 0.0)),
@@ -1716,6 +1223,7 @@ class ChunkPlanner:
                 rounds_executed=rounds_exec,
                 prompt_tokens=total_ptoks,
                 cached_prompt_tokens=total_ctoks,
+                completion_tokens=total_out_toks,
                 kv_cache_hit_rate=_hit_rate(),
                 reflection_triggers=reflect_triggers,
                 transient_strips_attached=transient_strips,
@@ -1728,6 +1236,7 @@ class ChunkPlanner:
             )
         finally:
             self._last_ungridded_jpeg = b""
+            self._empty_retry_level = 0
             if self._visual_stream is not None:
                 with contextlib.suppress(Exception):
                     await self._visual_stream.stop()

@@ -63,7 +63,8 @@ def _is_protected_step(cmd: dict[str, Any], res: dict[str, Any]) -> bool:
     status = str(res.get("status") or "").strip().lower()
     if status == "protected":
         return True
-    ev = res.get("evidence") if isinstance(res.get("evidence"), dict) else {}
+    raw_ev = res.get("evidence")
+    ev: dict[str, Any] = raw_ev if isinstance(raw_ev, dict) else {}
     if ev.get("protected") is True:
         return True
     role = str(res.get("role") or cmd.get("role") or "").strip().lower()
@@ -118,9 +119,12 @@ class TraceCompiler:
             return key
 
         for idx, ev in enumerate(action_events):
-            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-            cmd = data.get("cmd") if isinstance(data.get("cmd"), dict) else {}
-            res = data.get("result") if isinstance(data.get("result"), dict) else {}
+            raw_data = ev.get("data")
+            data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+            raw_cmd = data.get("cmd")
+            cmd: dict[str, Any] = raw_cmd if isinstance(raw_cmd, dict) else {}
+            raw_res = data.get("result")
+            res: dict[str, Any] = raw_res if isinstance(raw_res, dict) else {}
 
             # 1. Refuse protected/password fields unconditionally
             if _is_protected_step(cmd, res):

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .actor_types import ActorStep
+from .prompt_profiles_arena import LIVE_PROMPT as LIVE_PROMPT
+from .prompt_profiles_arena import REACTION_PROMPT as REACTION_PROMPT
 from .warm_providers import WARM_PROVIDER_ORDER
 
 _log = logging.getLogger(__name__)
@@ -219,13 +221,17 @@ def prune_prefix_messages(
     return out
 
 
-def extract_prompt_cache_usage(data: dict[str, Any]) -> tuple[int, int]:
-    """Return (prompt_tokens, cached_prompt_tokens) from OpenAI/DeepSeek/Anthropic/llama.cpp payloads."""
+def extract_usage_tokens(data: dict[str, Any]) -> tuple[int, int, int]:
+    """Return (prompt_tokens, cached_prompt_tokens, completion_tokens) across LLM payload formats."""
     usage = data.get("usage")
     prompt_toks = 0
     cached_toks = 0
+    completion_toks = 0
     if isinstance(usage, dict):
         prompt_toks = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        completion_toks = int(
+            usage.get("completion_tokens") or usage.get("output_tokens") or 0
+        )
         details = usage.get("prompt_tokens_details")
         if isinstance(details, dict):
             cached_toks = int(details.get("cached_tokens") or 0)
@@ -239,11 +245,20 @@ def extract_prompt_cache_usage(data: dict[str, Any]) -> tuple[int, int]:
     if isinstance(timings, dict):
         cache_n = int(timings.get("cache_n") or 0)
         prompt_n = int(timings.get("prompt_n") or 0)
+        predicted_n = int(timings.get("predicted_n") or 0)
         if cache_n > 0 and cached_toks <= 0:
             cached_toks = cache_n
         if prompt_toks <= 0 and (cache_n + prompt_n) > 0:
             prompt_toks = cache_n + prompt_n
-    return max(0, prompt_toks), max(0, cached_toks)
+        if completion_toks <= 0 and predicted_n > 0:
+            completion_toks = predicted_n
+    return max(0, prompt_toks), max(0, cached_toks), max(0, completion_toks)
+
+
+def extract_prompt_cache_usage(data: dict[str, Any]) -> tuple[int, int]:
+    """Return (prompt_tokens, cached_prompt_tokens) from OpenAI/DeepSeek/Anthropic/llama.cpp payloads."""
+    prompt_toks, cached_toks, _ = extract_usage_tokens(data)
+    return prompt_toks, cached_toks
 
 def draw_coordinate_grid(jpeg: bytes, *, step: int = 100) -> bytes:
     """Draw a subtle 0..1000 normalized ruler grid on outbound planner JPEGs for accurate @xy:X,Y targeting."""
@@ -342,49 +357,7 @@ Rules:
 """
 
 
-REACTION_PROMPT = """
-Local real-time controls (use in the same chunk as Start for fast tasks, repeat on later rounds):
-- draw_path: points:[[x,y],[x,y],...], drag_duration_ms per stroke (use 4-8 waypoints for arcs/bridges/roofs; faster and smoother than straight drag).
-- draw_paths: paths:[[[x,y],...], [[x,y],...]], drag_duration_ms (batch 2-6 smooth strokes in ONE turn!).
-- hold_and_track: target:"@xy:x,y", track_timeout_ms, optional release_on:"phrase1|phrase2", reacquire_label:"text", or voice_targets:["label1","label2",...] for continuous live voice-switched tracking + instant release.
-- rhythm_lanes: keys:"a,s,d,f,g,h,j,k,l,;", optional black_keys:"1:w,2:e,4:t,5:y,6:u,8:o,9:p", watch_box (optional keyboard region), repeat:500, track_timeout_ms:300000 (60 FPS falling-note visual lane trigger + partner key-highlight echo playback).
-- watch_cue_bars: keys:"1,2,3,4,5", watch_box:[200,120,800,320], repeat:60, track_timeout_ms:300000 (60 FPS shrinking countdown cue-bar detector + async fast semantic classification + <20ms trigger on bar completion).
-- sort_topview: repeat:60, track_timeout_ms:300000 (60 FPS orthographic top-view drag/pick-and-place sorting with cached color->bin rules and live spoken reroutes).
-- watch_trigger: watch_box:[left,top,right,bottom], keys:"1" or target, threshold:0.06 changed pixel fraction,
-  baseline_mode:"auto"|"diff" (auto calibrates quiet background baseline when color is omitted),
-  optional color:[R,G,B] to trigger on appearance, repeat, interval_ms, track_timeout_ms. For independent key lanes
-  pass cues:[{"watch_box":[x1,y1,x2,y2],"keys":"a","color":[R,G,B]}]. Keep boxes tight around the cue.
-- servo_target: target:"@xy:x,y" (or start_xy:[x,y]), lead_ms:80, optional watch_box:[x1,y1,x2,y2],
-  trigger_color:[R,G,B], trigger_keys:"space", reacquire_label, cooldown_ms:250, repeat, track_timeout_ms.
-  Tracks moving target with velocity-lead pointer aiming and fires trigger_keys on alignment cue.
-- select_by_speech: remember successive image previews and choose among thumbnails using live spoken relative references. Set repeat and track_timeout_ms.
-- speech_loop: keys (repeated), interval_ms, addressee (your name), stop_keys, track_timeout_ms.
-  Use for repeated keypress work while listening for a direct stop command, ignoring negations, quotes and other names.
-- audio_trigger: keys, sample_notes:N (learn first N tonal notes then trigger on exact pitch match; -1=auto-detect sample phrase length before silence gap; 0=each onset), transpose:bool, reset_on_pause_ms:N (relearn reference after mid-track pause or speech), on_beat:bool (align press to next beat), repeat, track_timeout_ms.
-- hold_key: keys:"s", hold_ms. All boxes and points use 0..1000. Use track_timeout_ms to bound listening.
-"""
 
-LIVE_PROMPT = """Control the visible desktop in real time. Emit one terse JSON object, no markdown:
-{"steps":[{"kind":"click","target":"@xy:500,650"}],"memory_set":{"fact":"value"},"done":false}.
-Use the cyan 0..1000 grid (major lines every 100, faint minor lines every 50). Prefer direct "@xy:X,Y" coordinates for visible buttons/canvas elements to avoid OCR misses. Image 1 is NOW. Extra images follow the turn text labels: a numbered timeline strip (#1..#N, T-X.Xs; amber [VOICE ONSET] marks speech start) when present (Image 2), and/or a [Pinned Visual Memory] contact sheet (Image 2, or Image 3 when a timeline strip is also attached).
-Batch visible inputs: click_many(targets), drag(target,drag_to), drag_many(drags:[[from,to]]), fill_cells(fields:[["@xy:x,y","val"]]), hotkey(keys — single key or chord like "ctrl+s", NEVER comma-separated!), type_text(text).
-Choose the right local real-time control for fast tasks (arm it in the SAME chunk as clicking Start, and re-arm on new rounds):
-- Identical objects physically shuffling/swapping -> watch_and_track(repeat:<total rounds>, follow_cursor:true, click_after:true) (NEVER for slideshows, grids, drawing, or audio).
-- Remembering sequential single-image previews and selecting from a thumbnail grid by spoken time references (including corrections) -> select_by_speech(repeat:30, track_timeout_ms:300000) (ONLY for single-image slideshow + thumbnail grid tasks — NEVER for sorting/order/table tasks!).
-- Side-scrolling platformer/walker where you drag from bank to bank or build bridges across open gaps -> bridge_gaps(repeat:200, track_timeout_ms:300000) (auto-detects solid banks and draws minimal-ink flat lines in real time; do NOT manually drag bridges!).
-- 3D manipulation / moving-belt color sorting with a right-side orthographic 'Top view · drag' viewport and A/B/C bins -> sort_topview(repeat:60, track_timeout_ms:300000) (auto-caches rules, tracks items, listens for spoken reroutes, lowers/grasps/lifts/drops into bins in real time!).
-- Drawing curves/bridges/roofs -> draw_paths(paths:[[[x,y],...],...], drag_duration_ms:220). Prefer flat low-ink bridges across open gaps from bank to bank (do not waste ink over solid ground or tall arcs); if 'Eraser on' is shown, press E once to switch back to draw mode first; if ink drops below 35%, press E to erase old behind-you strokes and press E again to draw.
-- Repeated keypress while listening for an addressed direct stop command -> speech_loop(keys, interval_ms:140, addressee:"<your name>", stop_keys, repeat:10, track_timeout_ms:300000).
-- Triggering on a heard melody/phrase or beat -> audio_trigger(keys, sample_notes (N or -1 auto), transpose:true, reset_on_pause_ms:1000, on_beat, repeat:60, track_timeout_ms:300000).
-- Falling notes onto labeled piano/rhythm keys (+ partner highlight echo) -> rhythm_lanes(keys:"<comma-separated white/main keys>", black_keys:"<idx:key,...>", repeat:500, track_timeout_ms:300000).
-- Animated events with countdown cue bars ('Ready' -> 'Play now') -> watch_cue_bars(keys:"1,2,3,4,5", repeat:60, track_timeout_ms:300000).
-- Triggering on visual impacts/color cues -> watch_trigger(watch_box or cues, keys, color, baseline_mode, threshold, repeat, track_timeout_ms).
-- Press-and-hold covering/following moving labeled fields with live voice target switching & release -> hold_and_track(voice_targets:["<field1>","<field2>",...], release_on:"show everything|let go", track_timeout_ms:300000).
-- Velocity-lead tracking & timed firing on moving target -> servo_target(target or start_xy, lead_ms, watch_box, trigger_color, trigger_keys, reacquire_label, repeat, track_timeout_ms).
-In spreadsheets: read column letters, row numbers, and the active Name Box with the cyan grid; match rows by label name (NOT position) and NEVER overwrite Row 1 column headers or Column A row labels! Data cells start at row 2, column B.
-Pin facts, rules, and corrections in memory_set before they vanish. Pin visual regions across view changes with memory_pin_crop:[{"key","box":[x1,y1,x2,y2],"note"}] and focus them with memory_recall:["key"]. Use memory_delete for stale text or visual keys. Act on the latest request.
-Never operate page header controls (Records, Exit, Agent Guide, Sound on) unless explicitly asked. If header already shows "Sound on", do NOT click it (clicking mutes audio). Do not keep clicking Start. Wait silently during automatic transitions/countdowns. Only return done:true at the final result with no actions.
-"""
 
 
 @dataclass(frozen=True)
@@ -530,6 +503,7 @@ class DoResult:
     rounds_executed: int = 0
     prompt_tokens: int = 0
     cached_prompt_tokens: int = 0
+    completion_tokens: int = 0
     kv_cache_hit_rate: float = 0.0
     warm_cli_hit: bool = False
     compaction_rollover_ms: float = 0.0
@@ -710,7 +684,7 @@ def _parse_steps_list(raw_steps: list[Any], default_region: tuple[int, int, int,
                 watch_box=watch_box,
                 repeat=_opt_int(item.get("repeat"), default_repeat),
                 idle_timeout_ms=_opt_float(item.get("idle_timeout_ms"), 8000.0),
-                click_offset=tuple(int(v) for v in item["click_offset"])
+                click_offset=(int(item["click_offset"][0]), int(item["click_offset"][1]))
                 if isinstance(item.get("click_offset"), (list, tuple))
                 and len(item["click_offset"]) == 2
                 and all(v is not None for v in item["click_offset"])

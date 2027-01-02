@@ -76,7 +76,8 @@ class VoiceActivityDetector:
             input_names = set(inputs.keys())
             if {"input", "state", "sr"}.issubset(input_names):
                 self._onnx_version = 5
-                in_shape = getattr(inputs["input"], "shape", None) or ()
+                raw_in_shape = getattr(inputs["input"], "shape", None)
+                in_shape: tuple[Any, ...] = tuple(raw_in_shape) if isinstance(raw_in_shape, (list, tuple)) else ()
                 # Silero v5 expects a 64-sample (32 at 8 kHz) leading context unless fixed to exact window size
                 fixed_win = len(in_shape) >= 2 and in_shape[1] == self._onnx_window
                 self._use_v5_context = not fixed_win

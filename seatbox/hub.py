@@ -40,11 +40,17 @@ def read_mem_available_mb(meminfo_path: str | Path = "/proc/meminfo") -> float:
 
 
 def default_max_seats(meminfo_path: str | Path = "/proc/meminfo") -> int:
-    """Cap default seat pool to 2 on <=16 GB hosts (and 2 conservative default overall)."""
+    """Scale default concurrent Sway seats with host RAM (1 on <=8 GB, 2 on <=16 GB, 4 on <=32 GB, 6 on >32 GB)."""
     total_mb, _ = read_meminfo_mb(meminfo_path)
-    if total_mb <= 0 or total_mb <= 16_384.0:
+    if total_mb <= 0:
         return 2
-    return 2
+    if total_mb <= 8_192.0:
+        return 1
+    if total_mb <= 16_384.0:
+        return 2
+    if total_mb <= 32_768.0:
+        return 4
+    return 6
 
 
 @dataclass

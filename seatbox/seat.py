@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .fs_safety import atomic_write_text
+
 VALID_TRANSFORMS: frozenset[str] = frozenset({
     "normal",
     "90",
@@ -214,15 +216,12 @@ _SEAT_ENV_EXACT = frozenset({
     "SSL_CERT_DIR",
     "REQUESTS_CA_BUNDLE",
     "CURL_CA_BUNDLE",
-    "NODE_EXTRA_CA_CERTS",
     "GTK_THEME",
     "NO_COLOR",
     "WLR_RENDERER",
     "LIBGL_ALWAYS_SOFTWARE",
     "VK_ICD_FILENAMES",
     "VK_DRIVER_FILES",
-    "LD_LIBRARY_PATH",
-    "PYTHONPATH",
     "PYTHONNOUSERSITE",
     "PYTHONUNBUFFERED",
     "XDG_CONFIG_HOME",
@@ -231,11 +230,22 @@ _SEAT_ENV_EXACT = frozenset({
     "XDG_STATE_HOME",
     "XDG_DATA_DIRS",
     "XDG_CONFIG_DIRS",
-    "SEATBOX_CHROMIUM_BIN",
-    "SEATBOX_CHROMIUM_NO_SANDBOX",
-    "SEATBOX_WL_BIN",
+    "QT_QPA_PLATFORM",
+    "QT_SCALE_FACTOR",
+    "QT_AUTO_SCREEN_SCALE_FACTOR",
+    "GDK_SCALE",
+    "GDK_DPI_SCALE",
 })
-_SEAT_ENV_PREFIXES = ("LC_", "FONTCONFIG_", "MESA_", "EGL_", "GLX_", "QT_", "GDK_", "GI_")
+_SEAT_ENV_PREFIXES = ("LC_", "FONTCONFIG_", "MESA_", "GLX_")
+_SEAT_ENV_DENY_EXACT = frozenset({
+    "GDK_PIXBUF_MODULE_FILE",
+    "GDK_PIXBUF_MODULEDIR",
+    "EGL_DRIVER",
+    "MESA_LOADER_DRIVER_OVERRIDE",
+    "MESA_EXTENSION_OVERRIDE",
+    "GLX_VENDOR_LIBRARY_NAME",
+    "GLX_DRIVER_NAME",
+})
 _SEAT_ENV_SECRET_MARKERS = ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL", "AUTH_SOCK", "PRIVATE_KEY")
 
 
@@ -243,6 +253,8 @@ def _build_seat_env(runtime_dir: Path, *, render_node: str | None = None) -> dic
     """Build a minimal isolated seat environment without leaking host secrets or session buses."""
     env: dict[str, str] = {}
     for key, val in os.environ.items():
+        if key in _SEAT_ENV_DENY_EXACT:
+            continue
         upper = key.upper()
         if any(marker in upper for marker in _SEAT_ENV_SECRET_MARKERS):
             continue
@@ -338,12 +350,14 @@ class SeatManager:
                         _spawn([atspi_reg])
 
             sway_cfg = runtime_dir / "sway.cfg"
-            sway_cfg.write_text(
+            atomic_write_text(
+                sway_cfg,
                 f"output HEADLESS-1 resolution {int(cfg.width)}x{int(cfg.height)} "
                 f"scale {cfg.scale} transform {cfg.transform}\n"
                 "focus_follows_mouse yes\n"
                 "default_border none\n",
                 encoding="utf-8",
+                mode=0o600,
             )
             sway_proc = _spawn([sway_bin, "-c", str(sway_cfg)])
 

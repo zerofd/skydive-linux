@@ -21,8 +21,8 @@ class PrivacyRedactionError(RuntimeError):
 _SENSITIVE_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&](?:api_?key|key|token|access_token|secret|password|passwd)=)[^&#\s]+", re.IGNORECASE), r"\1REDACTED"),
     (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._\-]{8,}", re.IGNORECASE), r"\1REDACTED"),
-    (re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}\b"), "sk-REDACTED"),
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}\b"), "AIzaREDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{12,}\b"), "sk-REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{20,}\b"), "AIzaREDACTED"),
 )
 
 

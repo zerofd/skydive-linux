@@ -100,15 +100,19 @@ async def test_realtime_payload_flags_and_400_fallback():
         )
         res = await planner.execute("Inspect the current arrangement and confirm.", max_rounds=1)
         assert res.ok and res.reply == "ok"
-        assert len(seen_payloads) == 2
+        # Optional params are stripped one at a time so rejecting reasoning_effort keeps json_object recovery.
+        assert len(seen_payloads) == 3
         assert seen_payloads[0]["reasoning_effort"] == "low"
         assert seen_payloads[0]["response_format"] == {"type": "json_object"}
         assert "reasoning_effort" not in seen_payloads[1]
-        assert "response_format" not in seen_payloads[1]
+        assert seen_payloads[1]["response_format"] == {"type": "json_object"}
+        assert "reasoning_effort" not in seen_payloads[2]
+        assert "response_format" not in seen_payloads[2]
         # Second call remembers unsupported params and skips them immediately
         res2 = await planner.execute("Inspect the current arrangement again.", max_rounds=1)
-        assert res2.ok and len(seen_payloads) == 3
-        assert "reasoning_effort" not in seen_payloads[2]
+        assert res2.ok and len(seen_payloads) == 4
+        assert "reasoning_effort" not in seen_payloads[3]
+        assert "response_format" not in seen_payloads[3]
 
 
 async def test_adaptive_reasoning_and_429_model_failover():

@@ -6,7 +6,7 @@ Independent end-to-end desktop evaluation against unmodified [`0xtigerclaw/skybe
 
 - **Harness:** [`benchmarks/skybench_eval.py`](../benchmarks/skybench_eval.py) imports the unmodified upstream `skybench.py` module directly (identical challenge generation, SHA-256 digests, local grading HTTP server, and result JSON format).
 - **Execution mode:** Pure desktop vision & input inside a fresh isolated headless Sway seat per seed (`1280x800`, `use_gpu=False`, `profile="desktop"`, `prompt_profile="desktop"`, `ephemeral=True`, **zero CDP/DOM actions**, `ActionSafetyGuard(review_mode="block")`, `max_steps=40`).
-- **Local grounder:** `Qwen3VL-4B-Instruct` (`Q4_K_M`, Vulkan RADV on RX 6600) at `http://127.0.0.1:11481`.
+- **Local grounder:** `Qwen3VL-4B-Instruct` (`Q4_K_M`, Vulkan RADV on RX 6600) at `http://127.0.0.1:11481` (explicit `--pointing-url` override; code default local grounder port is `:11480`).
 - **Verification:** Every result JSON passed unmodified `python3 skybench.py check <file.json>` (`ok` on `11/11` `deepseek-flash` files and `1/1` `gemini-3-flash-preview` seed `101` file).
 - **Commit note:** `deepseek-flash` runs ran on `d22ee33` (including `normalize_pointing_url` support for Gemini's `/v1beta/openai` base URL and `trace_fn` dict/bytes handling in `skybench_eval.py`).
 
@@ -24,7 +24,7 @@ Independent end-to-end desktop evaluation against unmodified [`0xtigerclaw/skybe
   - `101`: **PASS** `15/15` (`100.0`, `31.47 s`, `submitted`)
   - `102`: FAIL `13/15` (`43.3`, `28.66 s`, `submitted`; missed `city=''`, `school='Wesmere University'`)
   - `103`: **PASS** `15/15` (`100.0`, `29.60 s`, `submitted`)
-  - `104`: FAIL `0/15` (`0.0`, `205.69 s`, `agent_ended`; `32/40` empty `steps: []` planner turns)
+  - `104`: FAIL `0/15` (`0.0`, `205.69 s`, `agent_ended`; `30/40` empty `steps: []` planner turns)
   - `105`: **PASS** `15/15` (`100.0`, `34.58 s`, `submitted`)
 - **`jump-desk` (`201–205`):**
   - `201`: **PASS** `6/6` (`100.0`, `21.65 s`, `submitted`)
@@ -55,7 +55,7 @@ Published Linux reference scores from `0xtigerclaw/skybench` (`LINUX-RESULTS.md`
 
 ## Re-run on `cee6175` (includes `a1424d8` empty-plan reflection fix)
 
-Same unmodified `0xtigerclaw/skybench` (`16c5c83e4f42`), `deepseek-flash` @ `api.deepseek.com/v1`, local `Qwen3VL-4B-Instruct` on `:11481`, pure desktop vision/input. All `11/11` JSONs passed `skybench.py check`. Kept strictly separate from `d22ee33`:
+Same unmodified `0xtigerclaw/skybench` (`16c5c83e4f42`), `deepseek-flash` @ `api.deepseek.com/v1`, local `Qwen3VL-4B-Instruct` on `:11481` (explicit override of default `:11480`), pure desktop vision/input. All `11/11` JSONs passed `skybench.py check`. Kept strictly separate from `d22ee33`:
 
 | Challenge | Seeds | Forms Fully Right | Fields Right | Median Time | Mean Time | `skybench.py check` |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -71,7 +71,7 @@ Same unmodified `0xtigerclaw/skybench` (`16c5c83e4f42`), `deepseek-flash` @ `api
 
 ## Root Cause Caught on `d22ee33`
 
-All 4 failed `deepseek-flash` runs on `d22ee33` (`job-application` `104` and `jump-desk` `203–205`) hit `max_steps=40` after emitting **29–33 consecutive empty `steps: []` turns** with `done=false`. In desktop mode, `ChunkPlanner.execute()` previously passed `steps=[]` into `FastActor.run_chunk([])`, which returned `completed` without warning the model. `a1424d8` added an immediate reflection hint when `not steps and not done and not self.realtime`; as shown in the `cee6175` re-run above, reflection alone still leaves `22–31/40` empty turns on `deepseek-flash`.
+All 4 failed `deepseek-flash` runs on `d22ee33` (`job-application` `104` and `jump-desk` `203–205`) hit `max_steps=40` after emitting **29–33 empty `steps: []` turns** (`30`, `31`, `29`, and `33` respectively) with `done=false`. In desktop mode, `ChunkPlanner.execute()` previously passed `steps=[]` into `FastActor.run_chunk([])`, which returned `completed` without warning the model. `a1424d8` added an immediate reflection hint when `not steps and not done and not self.realtime`; as shown in the `cee6175` re-run above, reflection alone still leaves `22–31/40` empty turns on `deepseek-flash`.
 
 ## OSWorld-Verified Host Constraint (Not Yet Run)
 
@@ -82,7 +82,7 @@ OSWorld-Verified has **not** been run on this machine due to local storage/RAM l
 ## Reproduce
 
 ```bash
-# Start local Qwen3VL-4B-Instruct grounder on :11481, then:
+# Start local Qwen3VL-4B-Instruct grounder (code default is :11480; :11481 was used as an explicit override here), then:
 PYTHONPATH=. .venv/bin/python benchmarks/skybench_eval.py \
   --skybench-dir /path/to/0xtigerclaw/skybench \
   --challenge job-application \

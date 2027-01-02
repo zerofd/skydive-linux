@@ -117,9 +117,20 @@ async def _capture_seat(handle: SeatHandle, frames: int, scale: float, quality: 
             if not frame.jpeg_bytes:
                 raise RuntimeError(f"empty frame on seat {handle.seat_id}")
             times.append(monotonic_ms() - t0)
+        cap_w = max(1, int(round(handle.output["w"] * scale)))
+        cap_h = max(1, int(round(handle.output["h"] * scale)))
+        pids = list(handle.tracked_pids())
+        nc_pid = getattr(nc.proc, "pid", None) if nc.proc is not None else None
+        if isinstance(nc_pid, int) and nc_pid > 0:
+            pids.append(nc_pid)
+        rss_mib = _read_rss_mib(pids)
         return {
             "seat_id": handle.seat_id,
             "resolution": f"{handle.output['w']}x{handle.output['h']}",
+            "capture_scale": scale,
+            "capture_resolution": f"{cap_w}x{cap_h}",
+            "jpeg_quality": quality,
+            "rss_mib": rss_mib,
             "capture": _stats(times),
         }
     finally:
@@ -153,9 +164,11 @@ async def run_benchmark(seats: int, frames: int, width: int, height: int, *, use
         clipboard = _check_clipboard_isolation(handles)
 
         scale = round(1280.0 / width, 4) if width > 1280 else 1.0
+        quality = 75
+        cap_res = f"{max(1, int(round(width * scale)))}x{max(1, int(round(height * scale)))}"
         wall_t0 = monotonic_ms()
         per_seat_cap = await asyncio.gather(
-            *[_capture_seat(h, frames, scale=scale, quality=75) for h in handles]
+            *[_capture_seat(h, frames, scale=scale, quality=quality) for h in handles]
         )
         wall_ms = round(monotonic_ms() - wall_t0, 2)
 
@@ -165,7 +178,6 @@ async def run_benchmark(seats: int, frames: int, width: int, height: int, *, use
                 {
                     "seat_id": h.seat_id,
                     "boot_ms": h.boot_ms,
-                    "rss_mib": _read_rss_mib(h.tracked_pids()),
                     "healthy": h.is_healthy(),
                     **cap,
                 }
@@ -185,6 +197,9 @@ async def run_benchmark(seats: int, frames: int, width: int, height: int, *, use
         "seats": seats,
         "frames_per_seat": frames,
         "output_resolution": f"{width}x{height}",
+        "capture_scale": scale,
+        "capture_resolution": cap_res,
+        "jpeg_quality": quality,
         "renderer": "gpu" if use_gpu else "pixman_headless",
         "parallel_wall_ms": wall_ms,
         "host_secret_stripped": env_clean,

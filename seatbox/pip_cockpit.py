@@ -768,9 +768,26 @@ def run_pip_cockpit(
                 dec = filter_utterance(txt)
                 if dec.allow:
                     seat = ctrl.active_seat
-                    ctrl.steering_hub.submit(dec.cleaned_text, source="voice")
-                    ctrl.record_trace("voice", f"steer: {dec.cleaned_text}", seat_id=seat.seat_id if seat else "")
-                    GLib.idle_add(lambda: (steer_entry.set_text(dec.cleaned_text), _refresh_trace_ui(), False)[2])
+                    voice_txt = dec.cleaned_text
+
+                    async def _submit_voice() -> None:
+                        ev = await ctrl.steering_hub.submit(voice_txt)
+                        ctrl.record_trace("voice", f"steer ({ev.kind}): {voice_txt}", seat_id=seat.seat_id if seat else "")
+                        if callable(on_steer):
+                            cb_res = on_steer(voice_txt, ev)
+                            if asyncio.iscoroutine(cb_res):
+                                await cb_res
+                        GLib.idle_add(lambda: (steer_entry.set_text(voice_txt), _refresh_header_ui(), _refresh_trace_ui(), False)[3])
+
+                    fut = asyncio.run_coroutine_threadsafe(_submit_voice(), loop)
+
+                    def _on_voice_done(f: Any) -> None:
+                        exc = f.exception()
+                        if exc is not None:
+                            ctrl.record_trace("voice", f"submit failed: {exc}", seat_id=seat.seat_id if seat else "")
+                            GLib.idle_add(_refresh_trace_ui)
+
+                    fut.add_done_callback(_on_voice_done)
                 else:
                     ctrl.record_trace("voice", f"dropped ({dec.reason}): {txt}")
                     GLib.idle_add(_refresh_trace_ui)

@@ -127,6 +127,7 @@ class TaskTrace:
             self.frames_sent += 1
             self.image_bytes += nbytes
 
+        diff_bbox = frame.logical_diff_bbox or frame.diff_bbox
         self.record_event(
             "frame",
             {
@@ -137,9 +138,7 @@ class TaskTrace:
                 "bytes": nbytes,
                 "mode": eff_mode,
                 "image": [frame.width, frame.height],
-                "diff_bbox": list(frame.logical_diff_bbox or frame.diff_bbox)
-                if (frame.logical_diff_bbox or frame.diff_bbox)
-                else None,
+                "diff_bbox": list(diff_bbox) if diff_bbox is not None else None,
                 "cap_ms": frame.cap_ms,
                 "enc_ms": frame.enc_ms,
                 "detail": detail or "default",

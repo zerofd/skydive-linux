@@ -51,7 +51,7 @@ def _resize_jpeg_if_needed(jpeg_bytes: bytes, *, max_width: int, quality: int) -
         resized.save(buf, format="JPEG", quality=max(10, min(95, int(quality))))
         return buf.getvalue()
     except Exception as exc:
-        _log.debug("ignored fallback error in live_classifiers:%d: %s", 53, exc)
+        _log.debug("ignored fallback error in live_classifiers._resize_jpeg_if_needed: %s", exc)
         return jpeg_bytes
 
 
@@ -85,7 +85,7 @@ def _crop_jpeg_to_region(
         cropped.save(buf, format="JPEG", quality=max(10, min(95, int(quality))))
         return buf.getvalue()
     except Exception as exc:
-        _log.debug("ignored fallback error in live_classifiers:%d: %s", 86, exc)
+        _log.debug("ignored fallback error in live_classifiers._crop_jpeg_to_region: %s", exc)
         return None
 
 
@@ -131,16 +131,23 @@ def _downsample_for_motion(rgb: Any | None, jpeg_bytes: bytes) -> Any | None:
         h, w = rgb.shape[:2]
         if h <= 0 or w <= 0:
             return None
-        sy = max(1, h // 48)
-        sx = max(1, w // 64)
-        return np.asarray(rgb[::sy, ::sx], dtype=np.uint8)
+        yi = np.linspace(0, h - 1, 48, dtype=np.intp)
+        xi = np.linspace(0, w - 1, 64, dtype=np.intp)
+        grid = np.asarray(rgb[np.ix_(yi, xi)], dtype=np.uint8)
+        if grid.ndim == 2:
+            grid = np.repeat(grid[:, :, None], 3, axis=2)
+        elif grid.ndim == 3 and grid.shape[2] == 1:
+            grid = np.repeat(grid, 3, axis=2)
+        elif grid.ndim == 3 and grid.shape[2] > 3:
+            grid = grid[:, :, :3]
+        return grid
     if jpeg_bytes and Image is not None:
         try:
             with Image.open(io.BytesIO(jpeg_bytes)) as im:
                 tiny = im.convert("RGB").resize((64, 48), Image.Resampling.BILINEAR)
                 return np.asarray(tiny, dtype=np.uint8)
         except Exception as exc:
-            _log.debug("ignored fallback error in live_classifiers:%d: %s", 140, exc)
+            _log.debug("ignored fallback error in live_classifiers._downsample_for_motion: %s", exc)
             return None
     return None
 
@@ -169,7 +176,7 @@ def _looks_like_schedule_grid(jpeg: bytes) -> bool:
         hdr_pink = int(np.count_nonzero((hr > 205) & (hb > 130) & (hg < 155))) > 2200
         return (int(hdr_amber) + int(hdr_blue) + int(hdr_pink)) >= 2
     except Exception as exc:
-        _log.debug("ignored fallback error in live_classifiers:%d: %s", 168, exc)
+        _log.debug("ignored fallback error in live_classifiers._looks_like_schedule_grid: %s", exc)
         return False
 
 
@@ -275,7 +282,8 @@ class _GeminiLiveCueClassifier:
                             fcs = tc.get("functionCalls") or []
                             if fcs and isinstance(fcs[0], dict):
                                 fc = fcs[0]
-                                args = fc.get("args") if isinstance(fc.get("args"), dict) else {}
+                                raw_args = fc.get("args")
+                                args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
                                 with contextlib.suppress(Exception):
                                     await ws.send(
                                         json.dumps(

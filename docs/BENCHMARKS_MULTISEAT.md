@@ -13,18 +13,20 @@ PYTHONPATH=. .venv/bin/python benchmarks/bench_multiseat.py \
 
 Raw output: [docs/benchmarks/multiseat_isolation.json](benchmarks/multiseat_isolation.json).
 
-## Verified Run (2027-01-02, `pixman_headless`, `1920x1080` → `1280x720` q75 @ 60 Hz)
+## Verified Run (2027-01-02, post-fix working tree, `pixman_headless`, `1920x1080` → `1280x720` q75 @ 60 Hz)
 
 | Metric | `bench-0` | `bench-1` |
 | --- | ---: | ---: |
-| Boot time | **95.18 ms** | **77.12 ms** |
-| Resident memory (`VmRSS`) | **91.39 MiB** | **91.97 MiB** |
-| Concurrent capture p50 (`n=30`) | **16.01 ms** | **16.00 ms** |
-| Concurrent capture p95 (`n=30`) | **16.63 ms** | **16.61 ms** |
-| Concurrent capture max (`n=30`) | 16.63 ms | 16.84 ms |
+| Boot time | **152.45 ms** | **76.59 ms** |
+| Resident memory (`VmRSS`, incl. `seatbox_wl`) | **116.28 MiB** | **116.91 MiB** |
+| Concurrent capture p50 (`n=30`) | **15.99 ms** | **16.04 ms** |
+| Concurrent capture p95 (`n=30`) | **16.48 ms** | **16.48 ms** |
+| Concurrent capture max (`n=30`) | 16.57 ms | 16.54 ms |
 | Private clipboard canary | `match` | `match` |
 
-- **Parallel wall time (`60` frames across `2` seats):** **521.18 ms** (full 60 Hz pacing with no cross-seat stall).
+- **Parallel wall time (`60` frames across `2` seats):** **528.27 ms** (full 60 Hz pacing with no cross-seat stall).
+- **Capture parameters:** `capture_scale: 0.6667`, `capture_resolution: "1280x720"`, `jpeg_quality: 75`.
 - **Host secret stripping (`SEATBOX_API_KEY` canary):** `true` (absent from both seat envs).
 - **Clipboard isolation (`wl-copy` / `wl-paste`):** `true`.
 - **Clean teardown:** `orphans_alive: false`, `runtime_dirs_left: false`.
+- **Methodology note:** This run samples `VmRSS` *before* `NativeWaylandClient.close()`, so it includes the `seatbox_wl` daemon (~25 MiB above the earlier `91.39/91.97 MiB` compositor-only snapshot).
