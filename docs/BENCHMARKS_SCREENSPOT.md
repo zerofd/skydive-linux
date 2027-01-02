@@ -25,7 +25,10 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **`Qwen3VL-4B-Instruct`** (full-frame) | **`87.58%`** (268/306) | 90.00% (162/180) | **84.13%** (106/126) | 89.29% (75/84) | **90.48%** (57/63) | **90.62%** (87/96) | 77.78% (49/63) | 288/306 | **0.04187** | 1,224.3 ms | 6,277.8 ms |
 | **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`) | 85.29% (261/306) | 88.33% (159/180) | 80.95% (102/126) | 86.90% (73/84) | 82.54% (52/63) | 89.58% (86/96) | **79.37%** (50/63) | 288/306 | 0.05012 | 1,765.5 ms | 7,197.2 ms |
-| **`Qwen3VL-2B-Instruct`** (default, `:11487`, ~1.5 GB) | 84.31% (258/306) | **90.56%** (163/180) | 75.40% (95/126) | **92.86%** (78/84) | 74.60% (47/63) | 88.54% (85/96) | 76.19% (48/63) | **306/306** | 0.09106 | **834.6 ms** | **4,757.7 ms** |
+| **`Qwen3VL-2B-Instruct`** (default, `:11487`, ~1.5 GB) | 84.31% (258/306) | **90.56%** (163/180) | 75.40% (95/126) | **92.86%** (78/84) | 74.60% (47/63) | 88.54% (85/96) | 76.19% (48/63) | **306/306** | 0.09106 | 834.6 ms | 4,757.7 ms |
+| **`dive-vision-0.8b` v2.5** (`:11488`, 621 MiB) | 67.65% (207/306) | 74.44% (134/180) | 57.94% (73/126) | 70.24% (59/84) | 58.73% (37/63) | 78.12% (75/96) | 57.14% (36/63) | 253/306 | 0.09274 | **407.6 ms** | **498.4 ms** |
+
+- **Complete 3-tier Pareto curve (`n=306`):** `dive-vision-0.8b` (`621 MiB`, `407.6 ms` p50 / **`498.4 ms` p95** — `12.6x` tighter tail than `4B`) suits ultra-low-latency text clicks (`67.65%`), `Qwen3VL-2B-Instruct` (`1.5 GB`, `834.6 ms` p50, `306/306` parsed) hits peak **text (`90.56%`)**, and `Qwen3VL-4B-Instruct` (`2.8 GB`, `1,224.3 ms` p50) leads overall (**`87.58%`**), **icons (`84.13%`)**, and L2 precision (**`0.04187`**).
 
 - **Pareto insight (`2B` default vs `4B`, `n=306`):** `Qwen3VL-2B-Instruct` (`1.5 GB`, `834.6 ms` p50, **`306/306` parsed**) matches/beats `4B` on **text (`90.56%` vs `90.00%`, `macOS/text` `92.86%` vs `89.29%`)** at `1.47x` faster p50, while `4B` wins decisively on **icons (`84.13%` vs `75.40%`, `+8.73 pp`, `macOS/icon` `+15.88 pp`)** and lower miss tail (`mean_l2` `0.04187` vs `0.09106`).
 
@@ -94,6 +97,14 @@ python3 bench_screenspot.py \
   --profile qwen3vl-2b \
   --timeout 45 \
   --out results_all306_qwen3vl2b.json
+
+# dive-vision-0.8b full 306-sample desktop pool (:11488, -c 6144 --image-min-tokens 64 --image-max-tokens 768)
+python3 bench_screenspot.py \
+  --dataset /data/benchmarks/screenspot_v2/desktop_all.jsonl \
+  --endpoint http://127.0.0.1:11488 \
+  --profile dive-vision-0.8b \
+  --timeout 30 \
+  --out results_all306_dive08b.json
 
 # Optional Stage-2 zoom crop comparison (server on :11483, add --zoom-frac 0.35)
 python3 bench_screenspot.py \
