@@ -104,6 +104,15 @@ _REASONING_HINT_RE = re.compile(r"reasoning_effort|reasoning\s+effort", re.IGNOR
 _JSON_MODE_HINT_RE = re.compile(
     r"response_format|json_object|json_mode|structured\s+output", re.IGNORECASE
 )
+_GENERIC_PARAM_ERROR_RE = re.compile(
+    r"unsupported\s+param(?:eter)?|unknown\s+(?:param(?:eter)?|field|argument)|"
+    r"unrecognized\s+(?:request\s+)?(?:param(?:eter)?|field|argument)|"
+    r"unexpected\s+(?:param(?:eter)?|field|argument|keyword)|"
+    r"extra\s+(?:field|input|parameter|forbidden)|extra_forbidden|"
+    r"additional\s+properties|invalid\s+param(?:eter)?|not\s+permitted|"
+    r"does\s+not\s+support\s+(?:param(?:eter)?|field)",
+    re.IGNORECASE,
+)
 _NON_PARAM_400_RE = re.compile(
     r"invalid\s+image|image\s+(?:url|format|decode|size|too\s+large)|context\s+length|"
     r"maximum\s+context|too\s+many\s+tokens|token\s+limit|content\s+policy|safety|"
@@ -119,16 +128,21 @@ def strip_optional_param_on_400(
 ) -> str | None:
     """Strip one unsupported optional LLM param (`reasoning_effort` or `response_format`) on HTTP 400.
 
-    Targets the explicitly named parameter when present; avoids poisoning capabilities on
-    non-parameter 400 errors (image, context, billing, auth, unknown model) unless the error
-    explicitly names `reasoning_effort` or `response_format`/`json_object`.
+    Uses an allowlist: strips only when the 400 body explicitly names `reasoning_effort`,
+    `response_format`/`json_object`, or a generic parameter-rejection error (without matching
+    non-parameter 400s such as invalid image, context length, auth, billing, or unknown model).
+    Empty-body or unrelated generic HTTP 400s (e.g. ``"bad request"``) do not poison caps.
     """
     if "reasoning_effort" not in payload and "response_format" not in payload:
         return None
     err = str(error_text or "").strip()
-    names_re = bool(err and _REASONING_HINT_RE.search(err))
-    names_jm = bool(err and _JSON_MODE_HINT_RE.search(err))
-    if err and _NON_PARAM_400_RE.search(err) and not (names_re or names_jm):
+    if not err:
+        return None
+    names_re = bool(_REASONING_HINT_RE.search(err))
+    names_jm = bool(_JSON_MODE_HINT_RE.search(err))
+    if _NON_PARAM_400_RE.search(err) and not (names_re or names_jm):
+        return None
+    if not (names_re or names_jm or _GENERIC_PARAM_ERROR_RE.search(err)):
         return None
     if names_jm and not names_re and "response_format" in payload:
         payload.pop("response_format", None)

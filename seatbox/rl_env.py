@@ -509,6 +509,10 @@ asyncio.run(run())
             vr.failure_category = self._last_error_category or "oracle_mismatch"
         return vr
 
+    def alive_spawned_pids(self) -> set[int]:
+        """Return seat/child PIDs spawned by this environment that are still alive."""
+        return self._seat_mgr.alive_spawned_pids()
+
     async def close(self) -> None:
         self._cleanup_episode()
         if self._cdp is not None:

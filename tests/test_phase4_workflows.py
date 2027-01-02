@@ -140,13 +140,6 @@ def _wait_cdp_ready(port: int, timeout_s: float = 10.0) -> str:
     raise RuntimeError(f"CDP port {port} did not become ready")
 
 
-def _list_sway_pids() -> set[int]:
-    r = subprocess.run(["pgrep", "-x", "sway"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return set()
-    return {int(x) for x in r.stdout.split() if x.isdigit()}
-
-
 def _run_gtk4_workflow_in_seat(seat_env: dict[str, str], store_path: Path, tmp_dir: Path) -> dict[str, Any]:
     """Run Workflow 2 (10 trials on real GTK4 app inside isolated Sway seat) with restart + Trial-10 drift."""
     state_file = tmp_dir / "gtk4_prefs_state.json"
@@ -335,7 +328,6 @@ asyncio.run(main())
 @pytest.mark.asyncio
 async def test_live_compiled_workflows_replay_and_recover_from_drift(tmp_path: Path):
     """Certify Phase 4 across 3 recurring multi-app workflows (30 runs total) + Trial 10 drift invalidation."""
-    sway_before = _list_sway_pids()
     store_path = tmp_path / "phase4_procedures.json"
     store = ProcedureStore(store_path)
     compiler = TraceCompiler()
@@ -563,10 +555,10 @@ async def test_live_compiled_workflows_replay_and_recover_from_drift(tmp_path: P
         mgr.stop(seat_id)
         oracle.stop()
 
-    # Check 0 orphan Sway PIDs
-    sway_after = _list_sway_pids()
-    orphan_sway = len(sway_after - sway_before)
-    assert orphan_sway == 0, f"Leaked Sway PIDs: {sway_after - sway_before}"
+    # Check 0 orphan seat PIDs
+    leaked_pids = mgr.alive_spawned_pids()
+    orphan_sway = len(leaked_pids)
+    assert orphan_sway == 0, f"Leaked seat PIDs: {leaked_pids}"
 
     # Audit zero secret/canary leaks in saved procedures.json!
     saved_json = store_path.read_text(encoding="utf-8")

@@ -52,13 +52,6 @@ HAS_LIVE_DEPS = bool(
 )
 
 
-def _sway_pids() -> set[int]:
-    r = subprocess.run(["pgrep", "-x", "sway"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return set()
-    return {int(x) for x in r.stdout.split() if x.isdigit()}
-
-
 class _StressWebServer:
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
@@ -253,7 +246,6 @@ asyncio.run(main())
 async def test_phase5_100_job_4_app_concurrent_stress_gate(tmp_path: Path):
     """Phase 5 Gate: 100 seeded jobs (25 Chromium, 25 Electron, 25 GTK4, 25 Terminal) across 2 concurrent SwarmSeatHub seats."""
     t_start = monotonic_ms()
-    before_sway = _sway_pids()
 
     ws_dir = tmp_path / "ws"
     ws_dir.mkdir()
@@ -447,7 +439,7 @@ async def test_phase5_100_job_4_app_concurrent_stress_gate(tmp_path: Path):
         await hub.close_all()
         srv.stop()
 
-    orphan_sway = len(_sway_pids() - before_sway)
+    orphan_sway = len(hub.alive_spawned_pids())
     total_jobs = sum(counts.values())
     wall_s = round((monotonic_ms() - t_start) / 1000.0, 2)
 

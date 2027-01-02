@@ -548,7 +548,8 @@ class GeminiLiveAdapter(LiveProtocolAdapter):
                     from .chunk_planner import draw_coordinate_grid
 
                     out_bytes = draw_coordinate_grid(jpeg_bytes)
-            except Exception:
+            except Exception as exc:
+                _log.debug("coordinate grid overlay skipped: %s", exc)
                 out_bytes = jpeg_bytes
         return {
             "realtimeInput": {

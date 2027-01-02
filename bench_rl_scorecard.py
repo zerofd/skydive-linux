@@ -7,7 +7,6 @@ import asyncio
 import json
 import math
 import statistics
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,14 +22,6 @@ def _p95(vals: list[float]) -> float:
     ordered = sorted(vals)
     idx = min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))
     return float(ordered[idx])
-
-
-def _sway_pids() -> set[int]:
-    r = subprocess.run(["pgrep", "-x", "sway"], capture_output=True, text=True, timeout=5)
-    if r.returncode == 1:
-        return set()
-    r.check_returncode()
-    return {int(x) for x in r.stdout.split() if x.isdigit()}
 
 
 async def _run_policy_episode(
@@ -102,7 +93,7 @@ async def run_scorecard(
     selected_ids = task_ids if task_ids else sorted(catalog.keys())
     if not policies:
         raise ValueError("Select at least one replay check")
-    before_sway = _sway_pids()
+    orphan_pids: set[int] = set()
 
     check_summaries: list[dict[str, Any]] = []
     all_episodes: list[dict[str, Any]] = []
@@ -138,6 +129,7 @@ async def run_scorecard(
                 all_episodes.append(ep)
         finally:
             await env.close()
+            orphan_pids.update(env.alive_spawned_pids())
 
         total = len(episodes)
         passed = sum(1 for e in episodes if e["passed"])
@@ -184,7 +176,7 @@ async def run_scorecard(
             "by_category": by_cat,
         })
 
-    orphan_sway = len(_sway_pids() - before_sway)
+    orphan_sway = len(orphan_pids)
     return {
         "schema_version": "3",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

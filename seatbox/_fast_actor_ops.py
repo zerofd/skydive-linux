@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,8 @@ from .timing import monotonic_ms
 
 if TYPE_CHECKING:
     from .fast_actor import FastActor
+
+_log = logging.getLogger(__name__)
 
 
 def _scrub_actor_text(text: str) -> str:
@@ -217,7 +220,8 @@ async def run_fill_cells(
                     )
                 if name_box_pt is not None:
                     actor._cached_name_box_pt = name_box_pt
-            except Exception:
+            except Exception as exc:
+                _log.debug("name-box lookup failed: %s", exc)
                 name_box_pt = None
     if has_a1 and name_box_pt is None and actor._cached_name_box_pt is not None:
         name_box_pt = actor._cached_name_box_pt

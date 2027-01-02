@@ -88,15 +88,20 @@ _DIVE_RIL_SYSTEM = (
 
 
 def parse_dive_ril_point(raw_text: str) -> tuple[float, float] | None:
-    """Parse a Dive-Vision RIL coordinate response (`click!x,y` / `annotate!x,y`) into `[0, 1]` `(x, y)`."""
+    """Parse a Dive-Vision RIL coordinate response (`click!x,y`, `annotate!x,y`, or bare `x,y`) into `[0, 1]` `(x, y)`."""
     import re
 
-    m = re.search(r"(?:click|dbl|rclick|annotate)!\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", str(raw_text or ""))
+    txt = str(raw_text or "").strip()
+    m = re.search(r"(?:click|dbl|rclick|annotate)!\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", txt)
+    if not m:
+        # Dive-Vision 0.8B occasionally emits bare `x,y` (or `«x,y»`) without the `click!` verb prefix.
+        m = re.fullmatch(r"«?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*»?", txt)
     if not m:
         return None
-    x = max(0.0, min(1.0, float(m.group(1)) / 1000.0))
-    y = max(0.0, min(1.0, float(m.group(2)) / 1000.0))
-    return (x, y)
+    rx, ry = float(m.group(1)), float(m.group(2))
+    if not (0.0 <= rx <= 1000.0 and 0.0 <= ry <= 1000.0):
+        return None
+    return (rx / 1000.0, ry / 1000.0)
 
 
 def query_grounder_endpoint(
@@ -109,6 +114,7 @@ def query_grounder_endpoint(
     instruction: str,
     profile: str,
     model: str = "",
+    prompt_style: str = "default",
 ) -> tuple[tuple[float, float] | None, float, str]:
     if image_bytes is None:
         assert image_path is not None
@@ -154,6 +160,23 @@ def query_grounder_endpoint(
             pt = parse_grounder_point(text, profile=profile)
         return pt, round(dt_ms, 1), ""
 
+    if prompt_style == "locate-only":
+        prompt_text = (
+            f'Locate the UI element: "{instruction}". '
+            'Respond with JSON only: {"point": [x, y]} using integer 0..1000 coordinates.'
+        )
+    elif prompt_style == "explicit-found":
+        prompt_text = (
+            f'Locate the UI element: "{instruction}". '
+            'Respond with JSON only: {"found": true, "point": [x, y]} using 0..1000 coords. '
+            'Always return the closest matching visible element; only use "found": false if it is completely absent.'
+        )
+    else:
+        prompt_text = (
+            f'Locate the UI element: "{instruction}". '
+            'Respond with JSON only: {"found": true, "point": [x, y]} using 0..1000 coords.'
+        )
+
     payload = {
         "temperature": 0.0,
         "max_tokens": 96,
@@ -164,10 +187,7 @@ def query_grounder_endpoint(
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                     {
                         "type": "text",
-                        "text": (
-                            f'Locate the UI element: "{instruction}". '
-                            'Respond with JSON only: {"found": true, "point": [x, y]} using 0..1000 coords.'
-                        ),
+                        "text": prompt_text,
                     },
                 ],
             }
@@ -219,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--timeout", type=float, default=15.0)
     ap.add_argument("--zoom-frac", type=float, default=0.0, help="Enable Stage-2 zoom crop (e.g. 0.35 or 0.50); 0 disables")
+    ap.add_argument(
+        "--prompt-style",
+        choices=("default", "explicit-found", "locate-only"),
+        default="default",
+        help="Prompt variant for JSON grounders (default preserves historical tables)",
+    )
     ap.add_argument("--out", default="")
     args = ap.parse_args(argv)
 
@@ -246,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                     instruction=str(item["instruction"]),
                     profile=args.profile,
                     model=args.model,
+                    prompt_style=args.prompt_style,
                 )
                 if zoom_frac > 0.0 and pt is not None and not err:
                     import io
@@ -269,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
                         instruction=str(item["instruction"]),
                         profile=args.profile,
                         model=args.model,
+                        prompt_style=args.prompt_style,
                     )
                     lat_ms = round(lat_ms + lat2, 1)
                     if pt2 is not None and not err2:
@@ -294,6 +322,8 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     summary = summarize_results(results, profile=args.profile, endpoint=args.endpoint)
+    if args.prompt_style != "default":
+        summary["prompt_style"] = args.prompt_style
     if zoom_frac > 0.0:
         summary["zoom_frac"] = zoom_frac
     out = {"summary": summary, "results": [asdict(r) for r in results]}

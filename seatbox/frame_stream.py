@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from collections import deque
 from collections.abc import Callable
 
 from .native_client import NativeWaylandClient
 from .timing import FrameMeta, FrameSubmissionFence, monotonic_ms
+
+_log = logging.getLogger(__name__)
 
 
 class FrameRingBuffer:
@@ -105,7 +108,8 @@ class FrameRingBuffer:
                     self._changed.set()
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                _log.debug("frame ring capture retry after error: %s", exc)
                 await asyncio.sleep(0.05)
             elapsed_s = (monotonic_ms() - t0) / 1000.0
             sleep_s = period - elapsed_s

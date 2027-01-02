@@ -17,7 +17,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-import websockets
+
+websockets = pytest.importorskip("websockets")
 from PIL import Image, ImageDraw
 
 from seatbox.fast_actor import ActorStep, FastActor

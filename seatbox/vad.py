@@ -1,12 +1,15 @@
 """Voice Activity Detection (VAD) with optional Silero-VAD ONNX and deterministic spectral fallback."""
 from __future__ import annotations
 
+import logging
 import math
 import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+_log = logging.getLogger(__name__)
 
 DEFAULT_VAD_ONNX = str(
     Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
@@ -91,7 +94,8 @@ class VoiceActivityDetector:
             self._session = session
             self.backend = "onnx"
             self.reset()
-        except Exception:
+        except Exception as exc:
+            _log.debug("ONNX VAD unavailable, using spectral fallback: %s", exc)
             self._disable_onnx()
 
     def _disable_onnx(self) -> None:
@@ -228,6 +232,7 @@ class VoiceActivityDetector:
         if self._session is not None:
             try:
                 return self._onnx_prob(arr)
-            except Exception:
+            except Exception as exc:
+                _log.debug("ONNX VAD inference failed, disabling ONNX: %s", exc)
                 self._disable_onnx()
         return self._spectral_prob(arr)

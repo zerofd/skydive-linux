@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import websockets
+
+websockets = pytest.importorskip("websockets")
 from PIL import Image, ImageDraw
 
 from scripts import arena_proof, run_arena_all13

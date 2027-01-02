@@ -14,8 +14,9 @@ from typing import Any
 
 import numpy as np
 import pytest
-import websockets
-from PIL import Image, ImageDraw
+
+websockets = pytest.importorskip("websockets")
+from PIL import Image, ImageDraw  # noqa: E402
 
 from seatbox.audio_dsp import (
     AudioDSP,

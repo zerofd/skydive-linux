@@ -445,11 +445,15 @@ def detect_destructive_shell(text: str) -> str:
     if not text:
         return ""
     low = text.lower()
-    if "|" in low and ("curl" in low or "wget" in low):
-        parts = text.split("|")
+    has_pipe_fetch = "|" in low and ("curl" in low or "wget" in low)
+    has_shell_kw = "rm" in low or "chmod" in low or "env" in low
+    if not has_pipe_fetch and not has_shell_kw:
+        return ""
+    pipe_parts = text.split("|")
+    if has_pipe_fetch:
         seen_fetch = False
-        for idx in range(len(parts) - 1):
-            lhs_segs = _CMD_SEGMENT_SPLIT_RE.split(parts[idx])
+        for idx in range(len(pipe_parts) - 1):
+            lhs_segs = _CMD_SEGMENT_SPLIT_RE.split(pipe_parts[idx])
             if len(lhs_segs) > 1:
                 seen_fetch = False
             lhs_last = lhs_segs[-1].strip() if lhs_segs else ""
@@ -457,7 +461,7 @@ def detect_destructive_shell(text: str) -> str:
                 seen_fetch = True
             if not seen_fetch:
                 continue
-            rhs_first = _CMD_SEGMENT_SPLIT_RE.split(parts[idx + 1], maxsplit=1)[0].strip()
+            rhs_first = _CMD_SEGMENT_SPLIT_RE.split(pipe_parts[idx + 1], maxsplit=1)[0].strip()
             if _COMMAND_LOOKUP_RE.match(rhs_first):
                 continue
             exe, rest = _extract_shell_command(rhs_first)
@@ -466,11 +470,17 @@ def detect_destructive_shell(text: str) -> str:
             if _norm_bin_name(exe) in _PIPE_SHELL_TARGETS:
                 return f"pipe_to_{_norm_bin_name(exe)}"
 
-    if "rm" in low or "chmod" in low or "env" in low:
-        for pipe_part in text.split("|"):
+    if has_shell_kw:
+        for pipe_part in pipe_parts:
+            p_low = pipe_part.lower()
+            if "rm" not in p_low and "chmod" not in p_low and "env" not in p_low:
+                continue
             for seg in _CMD_SEGMENT_SPLIT_RE.split(pipe_part):
                 seg = seg.strip()
                 if not seg:
+                    continue
+                s_low = seg.lower()
+                if "rm" not in s_low and "chmod" not in s_low and "env" not in s_low:
                     continue
                 exe, args_str = _extract_shell_command(seg)
                 if args_str == _ENV_SPLIT_SENTINEL:
@@ -479,7 +489,7 @@ def detect_destructive_shell(text: str) -> str:
                 if cmd == "rm":
                     has_r = False
                     has_f = False
-                    for tok in _split_shell_tokens(args_str):
+                    for tok in args_str.split() if ("'" not in args_str and '"' not in args_str and "\\" not in args_str) else _split_shell_tokens(args_str):
                         if tok == "--":
                             break
                         if tok == "--recursive":
@@ -496,7 +506,7 @@ def detect_destructive_shell(text: str) -> str:
                 elif cmd == "chmod":
                     has_r = False
                     has_777 = False
-                    for tok in _split_shell_tokens(args_str):
+                    for tok in args_str.split() if ("'" not in args_str and '"' not in args_str and "\\" not in args_str) else _split_shell_tokens(args_str):
                         if tok == "--":
                             break
                         if tok == "--recursive":
@@ -812,11 +822,11 @@ class ActionSafetyGuard:
             if not raw_text:
                 continue
             # Check both zero-width-deleted and space-substituted variants so both
-            # "De\u200blete" and "Drop\u200btable" are caught.
-            candidates = [strip_zero_width(raw_text)]
-            spaced = _space_zero_width(str(raw_text))
-            if spaced != candidates[0]:
-                candidates.append(spaced)
+            # "De\u200blete" and "Drop\u200btable" are caught. Only run space_zero_width
+            # when strip_zero_width actually removed obfuscation characters.
+            raw_str = raw_text if isinstance(raw_text, str) else str(raw_text)
+            stripped = clean_target if src == "target" and isinstance(raw_text, str) else strip_zero_width(raw_str)
+            candidates = (stripped,) if len(stripped) == len(raw_str) else (stripped, space_zero_width(raw_str))
             for text in candidates:
                 shell_term = _detect_destructive_shell(text)
                 if shell_term:

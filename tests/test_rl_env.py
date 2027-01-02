@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import shutil
 import statistics
-import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,13 +20,6 @@ HAS_RL_DEPS = bool(
     and find_chromium_binary()
     and (shutil.which("soffice") or shutil.which("libreoffice"))
 )
-
-
-def _sway_pids() -> set[int]:
-    r = subprocess.run(["pgrep", "-x", "sway"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return set()
-    return {int(x) for x in r.stdout.split() if x.isdigit()}
 
 
 def test_rl_task_catalog_has_24_real_tasks_across_4_linux_app_categories():
@@ -52,7 +44,6 @@ def test_rl_task_catalog_has_24_real_tasks_across_4_linux_app_categories():
 @pytest.mark.asyncio
 async def test_rl_env_reset_step_verify_all_4_app_families_and_under_15ms_env_overhead():
     """Runs real Terminal/SQLite, Browser CDP, live GTK4, and LibreOffice tasks through reset()/step()/verify() with <15ms env-step overhead."""
-    before_sway = _sway_pids()
     env = SeatboxRLEnv(capture_on_step=False)
     try:
         # 1. Measure pure env-step dispatch overhead over 10 real native Wayland pings + noops
@@ -93,7 +84,7 @@ async def test_rl_env_reset_step_verify_all_4_app_families_and_under_15ms_env_ov
     finally:
         await env.close()
 
-    assert len(_sway_pids() - before_sway) == 0
+    assert len(env.alive_spawned_pids()) == 0
 
 
 @pytest.mark.integration
@@ -101,7 +92,6 @@ async def test_rl_env_reset_step_verify_all_4_app_families_and_under_15ms_env_ov
 @pytest.mark.asyncio
 async def test_rl_env_negative_wrong_action_returns_zero_reward_and_oracle_mismatch(tmp_path):
     """Negative: deliberately wrong SQLite action yields passed=False, reward=0.0, failure_category='oracle_mismatch'."""
-    before_sway = _sway_pids()
     env = SeatboxRLEnv(capture_on_step=False)
     try:
         observation = await env.reset("RL-03")
@@ -130,7 +120,7 @@ async def test_rl_env_negative_wrong_action_returns_zero_reward_and_oracle_misma
     finally:
         await env.close()
 
-    assert len(_sway_pids() - before_sway) == 0
+    assert len(env.alive_spawned_pids()) == 0
 
 
 @pytest.mark.integration

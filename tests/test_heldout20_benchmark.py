@@ -53,13 +53,6 @@ HAS_LIVE_DEPS = bool(
 )
 
 
-def _sway_pids() -> set[int]:
-    r = subprocess.run(["pgrep", "-x", "sway"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return set()
-    return {int(x) for x in r.stdout.split() if x.isdigit()}
-
-
 def _score_records(
     records: list[dict[str, Any]],
     *,
@@ -285,7 +278,6 @@ async def test_heldout20_real_world_benchmark(tmp_path: Path):
     assert len(manifest["workflows"]) == 20
 
     t_wall0 = monotonic_ms()
-    before_sway = _sway_pids()
 
     ws_dir = tmp_path / "workspace"
     ws_dir.mkdir()
@@ -784,7 +776,7 @@ async def test_heldout20_real_world_benchmark(tmp_path: Path):
         await hub.close_all()
         web.stop()
 
-    orphan_sway = len(_sway_pids() - before_sway)
+    orphan_sway = len(hub.alive_spawned_pids())
     wall_s = round((monotonic_ms() - t_wall0) / 1000.0, 2)
 
     assert sorted(record["id"] for record in all_records) == sorted(wf["id"] for wf in manifest["workflows"])

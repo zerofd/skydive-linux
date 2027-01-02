@@ -5,7 +5,6 @@ import asyncio
 import os
 import shutil
 import signal
-import subprocess
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -19,19 +18,11 @@ from seatbox.server import create_app
 HAS_SWAY = bool(shutil.which("sway"))
 
 
-def _sway_pids() -> set[int]:
-    r = subprocess.run(["pgrep", "-x", "sway"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return set()
-    return {int(x) for x in r.stdout.split() if x.isdigit()}
-
-
 @pytest.mark.integration
 @pytest.mark.skipif(not HAS_SWAY, reason="sway not installed")
 @pytest.mark.asyncio
 async def test_swarm_hub_enforces_max_seats_reaps_sigkilled_seat_and_reallocates_plus_rest():
     """Positive: 2 concurrent seats ready, Client 3 gets busy, SIGKILL Seat 1 reaped <2s & reallocated to Client 3, + /seats REST."""
-    before_pids = _sway_pids()
     hub = SwarmSeatHub(max_seats=2, idle_ttl_s=60.0, min_free_mb=128.0, reap_interval_s=0.15)
     await hub.start_reaper()
     try:
@@ -72,7 +63,7 @@ async def test_swarm_hub_enforces_max_seats_reaps_sigkilled_seat_and_reallocates
     finally:
         await hub.close_all()
 
-    assert len(_sway_pids() - before_pids) == 0, "Orphan Sway PIDs leaked after hub.close_all()"
+    assert len(hub.alive_spawned_pids()) == 0, "Orphan Sway PIDs leaked after hub.close_all()"
 
     # 4. Authenticated /seats REST endpoints in server.py
     rest_hub = SwarmSeatHub(max_seats=1, min_free_mb=128.0, reap_interval_s=0.2)
@@ -100,7 +91,7 @@ async def test_swarm_hub_enforces_max_seats_reaps_sigkilled_seat_and_reallocates
             assert d_resp.status_code == 200 and d_resp.json()["status"] == "stopped"
             assert tc.get("/seats", headers=hdr).json()["active_seats"] == 0
 
-    assert len(_sway_pids() - before_pids) == 0
+    assert len(rest_hub.alive_spawned_pids()) == 0
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,8 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 - **Source:** [`HongxinLi/ScreenSpot_v2`](https://huggingface.co/datasets/HongxinLi/ScreenSpot_v2) (`data/test-00000-of-00002.parquet`, `183.7 MB`)
 - **Parquet SHA-256:** `f28b470234079fa0473e9c97bf6471eab548d517883b82b6eca926a25785e00c`
 - **Desktop pool (`desktop_all.jsonl`):** `306` samples (`macos`: 84 text, 63 icon; `windows`: 96 text, 63 icon), SHA-256 `2db21a3d15aee517227910282e7192d9010e0f4c312747b453f06f395b9a5036`
+- **Mobile pool (`mobile_all.jsonl`):** `302` samples (`ios`: 108 text, 78 icon; `android`: 70 text, 46 icon), SHA-256 `b935ba7e80f60eb784f0be2a9311dfe6743642fd9b782a6ef0fd0e463ee71043`
+- **Shop shard (`web_shop_shard0.jsonl`):** `28` samples (`shop`: 14 text, 14 icon; partial shard 0), SHA-256 `f8b36973aae2115d9170c01797b24d28eea2b21464f6ad6a04a848ee717557a4`
 - **Stratified subset (`desktop_strat100.jsonl`):** `100` samples (`25` each of `macos/text`, `macos/icon`, `windows/text`, `windows/icon`, deterministically evenly spaced after sorting by `(data_source, data_type, file_name, instruction)`), SHA-256 `0fd3858b1c14ec021451e2fcf89d5fb0b2b1bdb8b28fff6f5611caa60ec52953`
 - **Hardware:** AMD Ryzen 5 5600, RX 6600 (Vulkan RADV via `llama-server -ngl 99 -np 1 --flash-attn on`)
 
@@ -16,19 +18,36 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **`Qwen3VL-4B-Instruct`** (`qwen3vl-4b`) | ~3.3 GB | **`87.0%`** (87/100) | 88.0% (44/50) | **86.0%** (43/50) | 92.0% (23/25) | **96.0%** (24/25) | 84.0% (21/25) | 76.0% (19/25) | 0.04993 | 2,822.1 ms | 6,267.1 ms |
 | **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`) | ~3.3 GB | **`89.0%`** (89/100) | **92.0%** (46/50) | **86.0%** (43/50) | 92.0% (23/25) | 88.0% (22/25) | **92.0%** (23/25) | **84.0%** (21/25) | **0.04917** | 3,164.4 ms | 7,088.7 ms |
-| **`dive-vision-0.8b` v2.5** (`dive-vision-0.8b`) | 621 MiB | **`66.0%`** (66/100) | 76.0% (38/50) | 56.0% (28/50) | 72.0% (18/25) | 56.0% (14/25) | 80.0% (20/25) | 56.0% (14/25) | 0.07453 | **450.6 ms** | **941.9 ms** |
-| **`dive-vision-0.8b` + Stage-2 zoom** (`--zoom-frac 0.35`) | 621 MiB | **`67.0%`** (67/100) | 74.0% (37/50) | **60.0%** (30/50) | 72.0% (18/25) | 56.0% (14/25) | 76.0% (19/25) | **64.0%** (16/25) | 0.08575 | 665.2 ms | 1,166.3 ms |
+| **`dive-vision-0.8b` v2.5** (bare-`x,y` parser fix, `99/100` parsed) | 621 MiB | **`80.0%`** (80/100) | **94.0%** (47/50) | 66.0% (33/50) | **96.0%** (24/25) | 60.0% (15/25) | **92.0%** (23/25) | 72.0% (18/25) | 0.07418 | **429.2 ms** | **521.6 ms** |
+| **`dive-vision-0.8b` v2.5** (pre-fix, verb-only `82/100` parsed) | 621 MiB | `66.0%` (66/100) | 76.0% (38/50) | 56.0% (28/50) | 72.0% (18/25) | 56.0% (14/25) | 80.0% (20/25) | 56.0% (14/25) | 0.07453 | 450.6 ms | 941.9 ms |
+| **`dive-vision-0.8b` + Stage-2 zoom** (pre-fix, `--zoom-frac 0.35`) | 621 MiB | `67.0%` (67/100) | 74.0% (37/50) | 60.0% (30/50) | 72.0% (18/25) | 56.0% (14/25) | 76.0% (19/25) | 64.0% (16/25) | 0.08575 | 665.2 ms | 1,166.3 ms |
 
-### Full Desktop Pool (`desktop_all.jsonl`, `n=306`, same `llama-server` boot `:11486`, `0` errors)
+### Full Desktop Pool (`desktop_all.jsonl`, `n=306`, `0` errors)
 
 | Grounder (`Q4_K_M` GGUF) | Overall Hit | Text (`180`) | Icon (`126`) | macOS Text (`84`) | macOS Icon (`63`) | Win Text (`96`) | Win Icon (`63`) | Parsed | Mean L2 | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`Qwen3VL-4B-Instruct`** (full-frame) | **`87.58%`** (268/306) | 90.00% (162/180) | **84.13%** (106/126) | 89.29% (75/84) | **90.48%** (57/63) | **90.62%** (87/96) | 77.78% (49/63) | 288/306 | **0.04187** | 1,224.3 ms | 6,277.8 ms |
-| **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`) | 85.29% (261/306) | 88.33% (159/180) | 80.95% (102/126) | 86.90% (73/84) | 82.54% (52/63) | 89.58% (86/96) | **79.37%** (50/63) | 288/306 | 0.05012 | 1,765.5 ms | 7,197.2 ms |
-| **`Qwen3VL-2B-Instruct`** (default, `:11487`, ~1.5 GB) | 84.31% (258/306) | **90.56%** (163/180) | 75.40% (95/126) | **92.86%** (78/84) | 74.60% (47/63) | 88.54% (85/96) | 76.19% (48/63) | **306/306** | 0.09106 | 834.6 ms | 4,757.7 ms |
-| **`dive-vision-0.8b` v2.5** (`:11488`, 621 MiB) | 67.65% (207/306) | 74.44% (134/180) | 57.94% (73/126) | 70.24% (59/84) | 58.73% (37/63) | 78.12% (75/96) | 57.14% (36/63) | 253/306 | 0.09274 | **407.6 ms** | **498.4 ms** |
+| **`Qwen3VL-4B-Instruct` (`locate-only`, `:11490`)** | **`92.48%`** (283/306) | **94.44%** (170/180) | **89.68%** (113/126) | **97.62%** (82/84) | **93.65%** (59/63) | **91.67%** (88/96) | **85.71%** (54/63) | **306/306** | 0.04896 | 1,160.3 ms | 6,061.7 ms |
+| **`Qwen3VL-4B-Instruct`** (default, `:11486`) | 87.58% (268/306) | 90.00% (162/180) | 84.13% (106/126) | 89.29% (75/84) | 90.48% (57/63) | 90.62% (87/96) | 77.78% (49/63) | 288/306 | **0.04187** | 1,224.3 ms | 6,277.8 ms |
+| **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`, `:11486`) | 85.29% (261/306) | 88.33% (159/180) | 80.95% (102/126) | 86.90% (73/84) | 82.54% (52/63) | 89.58% (86/96) | 79.37% (50/63) | 288/306 | 0.05012 | 1,765.5 ms | 7,197.2 ms |
+| **`Qwen3VL-2B-Instruct`** (default, `:11487`, ~1.5 GB) | 84.31% (258/306) | 90.56% (163/180) | 75.40% (95/126) | 92.86% (78/84) | 74.60% (47/63) | 88.54% (85/96) | 76.19% (48/63) | **306/306** | 0.09106 | 834.6 ms | 4,757.7 ms |
+| **`dive-vision-0.8b` v2.5** (bare-`x,y` fix, `:11489`, 621 MiB) | 81.05% (248/306) | 91.11% (164/180) | 66.67% (84/126) | 90.48% (76/84) | 61.90% (39/63) | **91.67%** (88/96) | 71.43% (45/63) | 300/306 | 0.08836 | **389.9 ms** | **484.7 ms** |
+| **`dive-vision-0.8b` v2.5** (pre-fix, `:11488`, 621 MiB) | 67.65% (207/306) | 74.44% (134/180) | 57.94% (73/126) | 70.24% (59/84) | 58.73% (37/63) | 78.12% (75/96) | 57.14% (36/63) | 253/306 | 0.09274 | 407.6 ms | 498.4 ms |
 
-- **Complete 3-tier Pareto curve (`n=306`):** `dive-vision-0.8b` (`621 MiB`, `407.6 ms` p50 / **`498.4 ms` p95** — `12.6x` tighter tail than `4B`) suits ultra-low-latency text clicks (`67.65%`), `Qwen3VL-2B-Instruct` (`1.5 GB`, `834.6 ms` p50, `306/306` parsed) hits peak **text (`90.56%`)**, and `Qwen3VL-4B-Instruct` (`2.8 GB`, `1,224.3 ms` p50) leads overall (**`87.58%`**), **icons (`84.13%`)**, and L2 precision (**`0.04187`**).
+### Cross-Platform Pools (`mobile_all.jsonl` `n=302` & `web_shop_shard0.jsonl` `n=28`, `0` errors)
+
+| Pool | Grounder (`Q4_K_M` GGUF) | Overall Hit | Text | Icon | Sub-Splits | Parsed | Mean L2 | p50 | p95 |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| Mobile (`302`) | **`Qwen3VL-4B-Instruct` (`locate-only`, `:11490`)** | **`94.70%`** (286/302) | **97.75%** (174/178) | **90.32%** (112/124) | iOS text **99.07%** (107/108), iOS icon 88.46% (69/78), Android text 95.71% (67/70), Android icon 93.48% (43/46) | **302/302** | **0.05457** | 5,213.9 ms | 6,243.0 ms |
+| Mobile (`302`) | **`dive-vision-0.8b` v2.5** (bare-`x,y`, `:11489`) | 87.42% (264/302) | 94.94% (169/178) | 76.61% (95/124) | iOS text 94.44% (102/108), iOS icon 75.64% (59/78), Android text 95.71% (67/70), Android icon 78.26% (36/46) | **302/302** | 0.06919 | **448.4 ms** | **614.7 ms** |
+| Shop shard (`28`) | **`Qwen3VL-4B-Instruct` (`locate-only`, `:11490`)** | **`92.86%`** (26/28) | **92.86%** (13/14) | **92.86%** (13/14) | shop text 92.86% (13/14), shop icon 92.86% (13/14) | **28/28** | **0.01920** | 6,360.8 ms | 19,498.6 ms |
+| Shop shard (`28`) | **`dive-vision-0.8b` v2.5** (bare-`x,y`, `:11489`) | 71.43% (20/28) | 85.71% (12/14) | 57.14% (8/14) | shop text 85.71% (12/14), shop icon 57.14% (8/14) | **28/28** | 0.06997 | **557.5 ms** | **706.7 ms** |
+
+- **Updated 3-tier Pareto curve (`desktop_all.jsonl`, `n=306`):**
+  - **`dive-vision-0.8b` v2.5 (`621 MiB`, `389.9 ms` p50 / `484.7 ms` p95):** **`81.05%` overall (`91.11%` desktop text — faster & higher text accuracy than `Qwen3VL-2B` `90.56%` and `Qwen3VL-4B` default `90.00%`, with `9.8x`–`12.9x` tighter p95!)** and **`87.42%` mobile (`448.4 ms` p50, `302/302` parsed)**.
+  - **`Qwen3VL-2B-Instruct` (`1.5 GB`, `834.6 ms` p50, `306/306` parsed):** `84.31%` overall (`90.56%` text, `75.40%` icon).
+  - **`Qwen3VL-4B-Instruct` (`locate-only`, `2.8 GB`, `1,160.3 ms` p50, `306/306` parsed):** **`92.48%` desktop**, **`94.70%` mobile (`99.07%` iOS text)**, and **`92.86%` shop shard** (`595/636 = 93.55%` across all 636 measured samples, `636/636` parsed, `0` errors).
+- **Prompt-style ablation (`Qwen3VL-4B`, `desktop_all.jsonl`, `n=306`):** Dropping `"found": true` from the prompt (`--prompt-style locate-only`) eliminated all `18/18` false abstentions: `both_ok=267`, `both_miss=22`, **`fixed=16`**, **`broken=1`** (**two-sided McNemar exact `p=0.000275`**, `+4.90 pp` overall, **`15/18` previous nulls became hits**). By contrast, `--prompt-style explicit-found` only parsed `4/18` nulls (`3/18` hits) on the targeted probe. Note: live Seatbox `pointing.py` intentionally retains `status: found|absent|ambiguous` for zero-click safety.
+- **Root-cause parser fix (`dive-vision-0.8b`):** Inspecting all `18/100` `desktop_strat100` nulls on `:11489` showed `17/18` emitted valid bare `x,y` coordinates (e.g. `'504,102'`, `'428,209'`) without the `click!` verb prefix (only `[64]` emitted `'open!"https://www.youtube.com"'`). Allowing strictly anchored, range-checked bare `x,y` (`0..1000`) in `bench_screenspot.py:parse_dive_ril_point()` raised `dive-vision-0.8b` parse rate from `82 -> 99/100` (`strat100`) and `253 -> 300/306` (`desktop_all`), lifting measured accuracy **`+14.0 pp` (`66 -> 80%`)** on `strat100` and **`+13.40 pp` (`67.65 -> 81.05%`)** on `desktop_all` (while `open!`/`noop!`/out-of-range outputs still return `None`).
 
 - **Pareto insight (`2B` default vs `4B`, `n=306`):** `Qwen3VL-2B-Instruct` (`1.5 GB`, `834.6 ms` p50, **`306/306` parsed**) matches/beats `4B` on **text (`90.56%` vs `90.00%`, `macOS/text` `92.86%` vs `89.29%`)** at `1.47x` faster p50, while `4B` wins decisively on **icons (`84.13%` vs `75.40%`, `+8.73 pp`, `macOS/icon` `+15.88 pp`)** and lower miss tail (`mean_l2` `0.04187` vs `0.09106`).
 
@@ -114,4 +133,30 @@ python3 bench_screenspot.py \
   --zoom-frac 0.35 \
   --timeout 30 \
   --out results_strat100_dive08b_zoom35.json
+
+# Qwen3VL-4B-Instruct locate-only cross-platform pools (:11490, -c 4096 -ngl 99 --flash-attn on)
+for pair in "desktop_all.jsonl:results_all306_qwen3vl4b_locate.json" \
+            "mobile_all.jsonl:results_mobile302_qwen3vl4b_locate.json" \
+            "web_shop_shard0.jsonl:results_shop28_qwen3vl4b_locate.json"; do
+  python3 bench_screenspot.py \
+    --dataset "/data/benchmarks/screenspot_v2/${pair%%:*}" \
+    --endpoint http://127.0.0.1:11490 \
+    --profile qwen3vl-4b \
+    --prompt-style locate-only \
+    --timeout 45 \
+    --out "${pair##*:}"
+done
+
+# dive-vision-0.8b bare-x,y fix cross-platform pools (:11489, -c 6144 --image-min-tokens 64 --image-max-tokens 768)
+for pair in "desktop_strat100.jsonl:results_strat100_dive08b_barexy.json" \
+            "desktop_all.jsonl:results_all306_dive08b_barexy.json" \
+            "mobile_all.jsonl:results_mobile302_dive08b.json" \
+            "web_shop_shard0.jsonl:results_shop28_dive08b.json"; do
+  python3 bench_screenspot.py \
+    --dataset "/data/benchmarks/screenspot_v2/${pair%%:*}" \
+    --endpoint http://127.0.0.1:11489 \
+    --profile dive-vision-0.8b \
+    --timeout 30 \
+    --out "${pair##*:}"
+done
 ```

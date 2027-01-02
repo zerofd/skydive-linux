@@ -288,6 +288,11 @@ class SeatManager:
 
     def __init__(self) -> None:
         self._seats: dict[str, SeatHandle] = {}
+        self._spawned_pids: set[int] = set()
+
+    def alive_spawned_pids(self) -> set[int]:
+        """Return PIDs spawned by this manager that are still alive (ignores unrelated host Sway)."""
+        return {pid for pid in self._spawned_pids if _pid_alive(pid)}
 
     def create(self, config: SeatConfig | None = None) -> dict[str, Any]:
         cfg = config or SeatConfig()
@@ -401,6 +406,7 @@ class SeatManager:
                 _pids=pids,
                 _sway_proc=sway_proc,
             )
+            self._spawned_pids.update(pids)
             self._seats[seat_id] = handle
             return {"ok": True, "status": "ready", "seat": handle.to_dict(), "handle": handle}
         except Exception as exc:
@@ -426,6 +432,7 @@ class SeatManager:
         if h is None:
             return {"ok": False, "status": "absent", "error": f"seat_not_found:{seat_id}"}
         h.status = "stopped"
+        self._spawned_pids.update(h.tracked_pids())
         # Gracefully stop GUI apps FIRST (leader SIGTERM) while Wayland/D-Bus are alive so browsers flush profiles/cookies!
         if h._app_procs:
             _reap_processes(h._app_procs, wait_s=2.5, leader_first=True)

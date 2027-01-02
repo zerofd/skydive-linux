@@ -237,6 +237,10 @@ class SwarmSeatHub:
                 "seats": [e.to_dict() for e in self._entries.values()],
             }
 
+    def alive_spawned_pids(self) -> set[int]:
+        """Return seat/child PIDs spawned by this hub's SeatManager that are still alive."""
+        return self.seat_manager.alive_spawned_pids()
+
     async def close_all(self) -> dict[str, Any]:
         await self.stop_reaper()
         async with self._lock:

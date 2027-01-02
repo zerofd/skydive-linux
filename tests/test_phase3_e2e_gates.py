@@ -15,7 +15,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-import websockets
+
+websockets = pytest.importorskip("websockets")
 from PIL import Image, ImageDraw
 
 from seatbox.audio_dsp import AudioDSP, matches_phrase
