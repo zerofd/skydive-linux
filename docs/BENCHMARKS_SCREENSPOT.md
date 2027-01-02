@@ -23,8 +23,11 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 
 | Grounder (`Q4_K_M` GGUF) | Overall Hit | Text (`180`) | Icon (`126`) | macOS Text (`84`) | macOS Icon (`63`) | Win Text (`96`) | Win Icon (`63`) | Parsed | Mean L2 | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`Qwen3VL-4B-Instruct`** (full-frame) | **`87.58%`** (268/306) | **90.00%** (162/180) | **84.13%** (106/126) | **89.29%** (75/84) | **90.48%** (57/63) | **90.62%** (87/96) | 77.78% (49/63) | 288/306 | **0.04187** | **1,224.3 ms** | **6,277.8 ms** |
+| **`Qwen3VL-4B-Instruct`** (full-frame) | **`87.58%`** (268/306) | 90.00% (162/180) | **84.13%** (106/126) | 89.29% (75/84) | **90.48%** (57/63) | **90.62%** (87/96) | 77.78% (49/63) | 288/306 | **0.04187** | 1,224.3 ms | 6,277.8 ms |
 | **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`) | 85.29% (261/306) | 88.33% (159/180) | 80.95% (102/126) | 86.90% (73/84) | 82.54% (52/63) | 89.58% (86/96) | **79.37%** (50/63) | 288/306 | 0.05012 | 1,765.5 ms | 7,197.2 ms |
+| **`Qwen3VL-2B-Instruct`** (default, `:11487`, ~1.5 GB) | 84.31% (258/306) | **90.56%** (163/180) | 75.40% (95/126) | **92.86%** (78/84) | 74.60% (47/63) | 88.54% (85/96) | 76.19% (48/63) | **306/306** | 0.09106 | **834.6 ms** | **4,757.7 ms** |
+
+- **Pareto insight (`2B` default vs `4B`, `n=306`):** `Qwen3VL-2B-Instruct` (`1.5 GB`, `834.6 ms` p50, **`306/306` parsed**) matches/beats `4B` on **text (`90.56%` vs `90.00%`, `macOS/text` `92.86%` vs `89.29%`)** at `1.47x` faster p50, while `4B` wins decisively on **icons (`84.13%` vs `75.40%`, `+8.73 pp`, `macOS/icon` `+15.88 pp`)** and lower miss tail (`mean_l2` `0.04187` vs `0.09106`).
 
 - **Paired full-pool result (`n=306`, identical `18/306` null indices in both):** `both_ok=253`, `both_miss=30`, **`fixed=8`**, **`broken=15`** (`McNemar exact p=0.2100`; Stage-1-hit mean L2 drift **`+0.00998`**, `n=268`). The apparent `+2.0 pp` gain seen on `desktop_strat100` (`n=100`, `p=0.7539`) **reversed to `-2.29 pp`** on the full pool (`macOS/icon` dropped `-7.94 pp`, mean L2 worsened `0.04187 -> 0.05012`, `p50` rose `+541.2 ms` / `+44.2%`). **Engineering decision:** keep `zoom_refine=False` as default for `Qwen3VL-4B-Instruct`.
 
@@ -83,6 +86,14 @@ python3 bench_screenspot.py \
   --zoom-frac 0.35 \
   --timeout 45 \
   --out results_all306_qwen3vl4b_zoom35.json
+
+# Default Qwen3VL-2B-Instruct full 306-sample desktop pool (:11487)
+python3 bench_screenspot.py \
+  --dataset /data/benchmarks/screenspot_v2/desktop_all.jsonl \
+  --endpoint http://127.0.0.1:11487 \
+  --profile qwen3vl-2b \
+  --timeout 45 \
+  --out results_all306_qwen3vl2b.json
 
 # Optional Stage-2 zoom crop comparison (server on :11483, add --zoom-frac 0.35)
 python3 bench_screenspot.py \
