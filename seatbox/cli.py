@@ -288,7 +288,7 @@ async def cmd_proc(args: argparse.Namespace) -> None:
                 current_app_version=args.app_version,
                 ctx=ctx,
             )
-            store.save(proc)
+            store.save(loaded_proc)
             print(json.dumps(res, indent=2))
             if not res.get("ok"):
                 raise SystemExit(1)
