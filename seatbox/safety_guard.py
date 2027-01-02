@@ -457,6 +457,71 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
     return tokens[i].rstrip(")};"), " ".join(tokens[i + 1 :])
 
 
+_COMPOUND_DEPTH_SENTINEL = "__compound_nesting_depth_limit__"
+
+
+def _iter_pipe_rhs_segments(rhs: str, *, _max_expansions: int = 32) -> list[str]:
+    """Return command segments receiving stdin on the RHS of a pipe.
+
+    For plain commands, returns only the first segment before `;`/`&&`/`||`/newline.
+    For compound subshell/brace groups like `(echo hi; bash)` or `{ echo hi; bash; }`,
+    iteratively returns every segment inside the balanced group.
+    """
+    stack: list[str] = [rhs.lstrip()]
+    out: list[str] = []
+    expansions = 0
+    while stack:
+        s = stack.pop().lstrip()
+        if not s:
+            continue
+        if s[0] not in ("(", "{"):
+            first = _CMD_SEGMENT_SPLIT_RE.split(s, maxsplit=1)[0].strip()
+            if first:
+                out.append(first)
+            continue
+        expansions += 1
+        if expansions > _max_expansions:
+            out.append(_COMPOUND_DEPTH_SENTINEL)
+            return out
+        open_ch = s[0]
+        close_ch = ")" if open_ch == "(" else "}"
+        depth = 0
+        in_single = False
+        in_double = False
+        escaped = False
+        end_idx = len(s)
+        for pos, ch in enumerate(s):
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and not in_single:
+                escaped = True
+                continue
+            if ch == "'" and not in_double:
+                in_single = not in_single
+                continue
+            if ch == '"' and not in_single:
+                in_double = not in_double
+                continue
+            if in_single or in_double:
+                continue
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    end_idx = pos
+                    break
+        inner = s[1:end_idx]
+        parts = [p.strip() for p in _CMD_SEGMENT_SPLIT_RE.split(inner) if p.strip()]
+        for p in reversed(parts):
+            if p[0] in ("(", "{"):
+                stack.append(p)
+            else:
+                out.append(p)
+    return out
+
+
 def detect_destructive_shell(text: str) -> str:
     """Linear-time detector for pipe-to-shell, recursive-force rm, and recursive 777 chmod."""
     if not text:
@@ -478,14 +543,16 @@ def detect_destructive_shell(text: str) -> str:
                 seen_fetch = True
             if not seen_fetch:
                 continue
-            rhs_first = _CMD_SEGMENT_SPLIT_RE.split(pipe_parts[idx + 1], maxsplit=1)[0].strip()
-            if _COMMAND_LOOKUP_RE.match(rhs_first):
-                continue
-            exe, rest = _extract_shell_command(rhs_first)
-            if rest == _ENV_SPLIT_SENTINEL:
-                return "env_split_string_depth_limit"
-            if _norm_bin_name(exe) in _PIPE_SHELL_TARGETS:
-                return f"pipe_to_{_norm_bin_name(exe)}"
+            for rhs_seg in _iter_pipe_rhs_segments(pipe_parts[idx + 1]):
+                if rhs_seg == _COMPOUND_DEPTH_SENTINEL:
+                    return "compound_nesting_depth_limit"
+                if _COMMAND_LOOKUP_RE.match(rhs_seg):
+                    continue
+                exe, rest = _extract_shell_command(rhs_seg)
+                if rest == _ENV_SPLIT_SENTINEL:
+                    return "env_split_string_depth_limit"
+                if _norm_bin_name(exe) in _PIPE_SHELL_TARGETS:
+                    return f"pipe_to_{_norm_bin_name(exe)}"
 
     if has_shell_kw:
         for pipe_part in pipe_parts:
@@ -818,7 +885,7 @@ class ActionSafetyGuard:
                     f"destructive_hotkey_detected:{danger_chord}",
                 )
 
-        if action_type in ("type", "type_text") and clean_target:
+        if action_type in ("type", "type_text", "text") and clean_target:
             cmd_tok, cmd_args = _extract_shell_command(clean_target)
             in_terminal = bool(active_app) and is_terminal_app(active_app)
             if in_terminal and (
@@ -938,3 +1005,44 @@ class ActionSafetyGuard:
             target_label=verdict.target_label,
             approval_token=verdict.approval_token,
         )
+
+
+def inspect_action_dict(
+    guard: ActionSafetyGuard,
+    action: dict[str, Any],
+    *,
+    active_app: str = "",
+    context: dict[str, Any] | None = None,
+) -> SafetyVerdict:
+    """Inspect a raw MCP/HTTP/WS executor action dict using ActionSafetyGuard."""
+    atype = str(action.get("type") or "").strip().lower()
+    raw_url = action.get("url")
+    if raw_url is None and atype in ("navigate", "open_url"):
+        raw_url = action.get("target") or action.get("href")
+    url_str = str(raw_url).strip() if raw_url is not None else ""
+    label = str(
+        action.get("label")
+        or action.get("target")
+        or action.get("text")
+        or action.get("value")
+        or ""
+    )
+    keys: str | list[str] = ""
+    if atype in ("hotkey", "press", "key", "hold"):
+        raw_keys = action.get("keys")
+        if raw_keys is None:
+            raw_keys = action.get("key") or action.get("name")
+        if isinstance(raw_keys, list):
+            keys = [str(k) for k in raw_keys]
+        elif raw_keys is not None:
+            keys = str(raw_keys)
+    eff_type = "type_text" if atype == "text" else atype
+    return guard.inspect(
+        target_label=label,
+        action_type=eff_type,
+        active_app=active_app,
+        keys=keys,
+        url=url_str,
+        confidence=action.get("confidence"),
+        context=context,
+    )

@@ -165,7 +165,7 @@ async def test_empty_plan_counter_resets_after_concrete_step() -> None:
     seq = iter(
         [
             {"steps": [], "done": False},
-            {"steps": [{"kind": "wait_settle"}], "done": False},
+            {"steps": [{"kind": "click", "target": "@xy:10,10"}], "done": False},
             {"steps": [], "done": False},
             {"steps": [], "done": False},
             {"steps": [], "done": True, "reply": "verified"},

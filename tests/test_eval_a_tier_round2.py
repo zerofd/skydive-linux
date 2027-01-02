@@ -565,3 +565,218 @@ def test_dive_non_click_verb_never_falls_back_to_pair_regex_and_connect_bad_json
     bad_cfg.write_text("{not valid json", encoding="utf-8")
     with pytest.raises(ValueError, match="Malformed JSON"):
         connect_host("cursor", config_path=bad_cfg, dry_run=True)
+
+
+def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    from seatbox import __version__
+    from seatbox.cli import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--version"])
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert f"seatbox {__version__}" in captured.out
+
+
+@pytest.mark.asyncio
+async def test_cli_doctor_plain_text_and_json_schema(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from seatbox import cli, doctor
+
+    sample_report = {
+        "ok": True,
+        "mode": "full_control",
+        "binary": {"path": "/usr/local/bin/seatbox-wl", "exists": True, "source": "local", "cap_diff_supported": True},
+        "wayland": {"ok": True, "w": 1920, "h": 1080, "has_screencopy": True, "has_pointer": True, "has_keyboard": True},
+        "hyprland_ipc": {"available": True},
+        "clipboard": {"wl_copy": True, "wl_paste": True},
+        "optional": {"atspi": True, "tracking_cv2": True, "pillow": True},
+        "isolated_seat": {"available": False, "sway_bin": "", "dbus_daemon": "", "dbus_run_session": ""},
+        "pointing": {"endpoint": "http://127.0.0.1:11480", "reachable": False, "ocr_fallback": False},
+        "audio": {
+            "whisper_endpoint": "http://127.0.0.1:8093",
+            "whisper_reachable": False,
+            "faster_whisper_installed": False,
+            "mic_capture_tool": "",
+            "ptt_ready": False,
+        },
+        "model": {
+            "local_grounder_reachable": False,
+            "local_cli_providers": [],
+            "api_key_configured": False,
+            "offline_demo_available": True,
+            "any_model_ready": False,
+        },
+        "degraded": [
+            "isolated_seat_unavailable_install_sway_dbus",
+            "pointing_unavailable_start_grounder_or_install_tesseract",
+        ],
+    }
+
+    async def _fake_run_doctor() -> dict[str, object]:
+        return dict(sample_report)
+
+    monkeypatch.setattr(doctor, "run_doctor", _fake_run_doctor)
+
+    await cli.cmd_doctor(as_json=False)
+    plain = capsys.readouterr().out
+    assert "isolated_seat:" in plain and "sway" in plain.lower()
+    assert "pointing:" in plain and "grounder" in plain.lower()
+    assert "audio:" in plain and ("whisper" in plain.lower() or "stt" in plain.lower())
+    assert "model:" in plain and ("api_key" in plain.lower() or "api key" in plain.lower())
+    assert "degraded:" in plain
+    assert "isolated_seat_unavailable_install_sway_dbus" in plain
+    assert "pointing_unavailable_start_grounder_or_install_tesseract" in plain
+
+    await cli.cmd_doctor(as_json=True)
+    raw_json = capsys.readouterr().out
+    assert json.loads(raw_json) == sample_report
+
+
+@pytest.mark.asyncio
+async def test_cli_json_decode_errors_are_clean_and_nonzero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from seatbox import cli
+
+    class _FakeWC:
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(cli, "WindowController", _FakeWC)
+    parser = cli.build_parser()
+
+    win_args = parser.parse_args(["win", "act", "firefox", "{bad-json"])
+    with pytest.raises(SystemExit) as exc:
+        await cli.cmd_win(win_args)
+    assert exc.value.code not in (0, None)
+    err = capsys.readouterr().err
+    assert "invalid JSON" in err and "Traceback" not in err
+
+    store_file = tmp_path / "procs.json"
+    for bad_flag_args in (
+        ["proc", "compile", str(tmp_path / "t.jsonl"), "--name", "p", "--app-class", "a", "--app-version", "1", "--param-map", "{bad", "--store", str(store_file)],
+        ["proc", "compile", str(tmp_path / "t.jsonl"), "--name", "p", "--app-class", "a", "--app-version", "1", "--prerequisites", "[bad", "--store", str(store_file)],
+    ):
+        args = parser.parse_args(bad_flag_args)
+        with pytest.raises(SystemExit) as exc:
+            await cli.cmd_proc(args)
+        assert exc.value.code not in (0, None)
+        err = capsys.readouterr().err
+        assert "invalid JSON" in err and "Traceback" not in err
+
+    from seatbox.procedures import Procedure, ProcedureStep, ProcedureStore
+
+    store = ProcedureStore(store_file)
+    store.save(
+        Procedure(
+            name="demo",
+            app_class="a",
+            app_version="1",
+            steps=[ProcedureStep(action_type="navigate", target="https://example.com")],
+        )
+    )
+    run_args = parser.parse_args(["proc", "run", "demo", "--app-class", "a", "--app-version", "1", "--params", "{bad", "--store", str(store_file)])
+    with pytest.raises(SystemExit) as exc:
+        await cli.cmd_proc(run_args)
+    assert exc.value.code not in (0, None)
+    err = capsys.readouterr().err
+    assert "invalid JSON" in err and "Traceback" not in err
+
+    chunk_args = parser.parse_args(["chunk", "[{bad"])
+    with pytest.raises(SystemExit) as exc:
+        await cli.cmd_chunk(chunk_args)
+    assert exc.value.code not in (0, None)
+    err = capsys.readouterr().err
+    assert "invalid JSON" in err and "Traceback" not in err
+
+
+def test_ensure_grounder_running_honors_profile_and_tier_compat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from seatbox import grounder_server as gs
+
+    monkeypatch.setenv("SEATBOX_MODELS_DIR", str(tmp_path))
+    monkeypatch.delenv("SEATBOX_GROUNDER_PROFILE", raising=False)
+    monkeypatch.delenv("SEATBOX_GROUNDER_MODEL_PATH", raising=False)
+    monkeypatch.delenv("SEATBOX_GROUNDER_MMPROJ_PATH", raising=False)
+
+    fake_bin = tmp_path / "llama-server"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("SEATBOX_LLAMA_SERVER", str(fake_bin))
+
+    dive_dir = tmp_path / "dive-vision-0.8b"
+    dive_dir.mkdir()
+    (dive_dir / "dive-vision-0.8b-Q4_K_M.gguf").write_bytes(b"m")
+    (dive_dir / "dive-vision-0.8b.mmproj-Q8_0.gguf").write_bytes(b"p")
+
+    (tmp_path / "Qwen3VL-4B-Instruct-Q4_K_M.gguf").write_bytes(b"m4")
+    (tmp_path / "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf").write_bytes(b"p4")
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    calls: list[list[str]] = []
+    health_seq: list[bool] = []
+
+    class _FakeProc:
+        pid = 424242
+
+        def poll(self) -> int | None:
+            return None
+
+    def _fake_popen(cmd: list[str], **_kw: object) -> _FakeProc:
+        calls.append(cmd)
+        return _FakeProc()
+
+    def _fake_health(_url: str = "", timeout_s: float = 1.5) -> dict[str, object]:
+        ok = health_seq.pop(0) if health_seq else True
+        return {"ok": ok, "url": _url}
+
+    monkeypatch.setattr(gs.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(gs, "grounder_health", _fake_health)
+    monkeypatch.setattr(gs, "start_idle_watchdog", lambda **_kw: None)
+    monkeypatch.setattr(gs, "touch_grounder_activity", lambda _port=0: 1.0)
+
+    # Profile routing: dive-vision-0.8b honors alias, model path, and image_max_tokens=256.
+    health_seq[:] = [False, True]
+    res = gs.ensure_grounder_running(host="127.0.0.1", port=11489, profile="dive-vision-0.8b", idle_ttl_s=0.0)
+    gs._MANAGED_PROCS.clear()
+    assert res["ok"] is True
+    assert res["tier"] == "dive-vision-0.8b"
+    assert res["alias"] == "dive-vision:0.8b"
+    cmd = calls[-1]
+    assert cmd[cmd.index("--alias") + 1] == "dive-vision:0.8b"
+    assert cmd[cmd.index("--image-max-tokens") + 1] == "256"
+    assert cmd[cmd.index("--model") + 1].endswith("dive-vision-0.8b-Q4_K_M.gguf")
+
+    # Backwards compatibility: model_tier="4b" continues working unchanged.
+    health_seq[:] = [False, True]
+    res4 = gs.ensure_grounder_running(host="127.0.0.1", port=11490, model_tier="4b", idle_ttl_s=0.0)
+    gs._MANAGED_PROCS.clear()
+    assert res4["ok"] is True
+    assert res4["tier"] == "4b"
+    assert res4["alias"] == "qwen3-vl:4b-instruct"
+    cmd4 = calls[-1]
+    assert cmd4[cmd4.index("--alias") + 1] == "qwen3-vl:4b-instruct"
+    assert cmd4[cmd4.index("--model") + 1].endswith("Qwen3VL-4B-Instruct-Q4_K_M.gguf")
+
+    # Unknown explicit profile fails closed instead of silently launching 2B.
+    health_seq[:] = [False]
+    res_bad = gs.ensure_grounder_running(host="127.0.0.1", port=11491, profile="unknown-xyz", idle_ttl_s=0.0)
+    assert res_bad["ok"] is False
+    assert "unknown_profile:unknown-xyz" in str(res_bad["error"])
+
+
+def test_model_packs_includes_verified_qwen3vl_4b_and_no_unverified_showui() -> None:
+    from seatbox.model_manager import MODEL_PACKS
+
+    assert "qwen3vl-4b" in MODEL_PACKS
+    pack = MODEL_PACKS["qwen3vl-4b"]
+    assert pack["license"] == "Apache-2.0"
+    by_name = {f["name"]: f for f in pack["files"]}
+    assert by_name["Qwen3VL-4B-Instruct-Q4_K_M.gguf"]["sha256"] == "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"
+    assert by_name["Qwen3VL-4B-Instruct-Q4_K_M.gguf"]["bytes"] == 2497281664
+    assert by_name["mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"]["sha256"] == "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d"
+    assert by_name["mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"]["bytes"] == 453974304
+    assert "showui-2b" not in MODEL_PACKS

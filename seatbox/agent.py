@@ -24,7 +24,7 @@ from .input_guard import ClickPacing, UserInputConflict
 from .native_client import NativeWaylandClient
 from .planner import HierarchicalConfig, HierarchicalPlanner, SEMANTIC_INTENT_TYPES, is_irreversible_command
 from .policy import redact_for_log, resolve_api_key, validate_api_endpoint
-from .privacy_mask import extract_protected_rects, mask_jpeg_regions
+from .privacy_mask import mask_outbound_jpeg
 from .procedures import ProcedureStore
 from .router import ActionContext, ActionRouter, FALLTHROUGH_STATUSES
 from .runtime import SeatboxRuntime, build_runtime
@@ -320,26 +320,27 @@ class SeatboxAgent:
         if detail:
             meta += "\n" + detail
         if last_results:
-            meta += "\nLast results: " + json.dumps(last_results[-6:], separators=(",", ":"))
+            meta += "\nLast results: " + wrap_untrusted_screen_text(json.dumps(last_results[-6:], separators=(",", ":")))
         if ax_text:
             meta += "\nAX:\n" + wrap_untrusted_screen_text("\n" + ax_text[:2500] + "\n")
         if frame_mode == "unchanged" or not frame.jpeg_bytes:
             return [{"type": "text", "text": meta}]
         outbound_jpeg = frame.jpeg_bytes
         policy = getattr(self.executor, "policy", None)
-        if policy is None or getattr(policy, "mask_protected_regions", True):
-            prot_rects = extract_protected_rects(ax_nodes=self.ax.all_nodes())
-            if prot_rects:
-                crop_bb = (frame.logical_diff_bbox or frame.diff_bbox) if frame_mode == "diff_crop" else None
-                outbound_jpeg, masked_n = mask_jpeg_regions(
-                    outbound_jpeg,
-                    prot_rects,
-                    src_size=(frame.src_width, frame.src_height),
-                    crop_bbox=crop_bb,
-                    quality=self.config.quality,
-                )
-                if masked_n > 0:
-                    meta += f"\n[Privacy: masked {masked_n} protected field region(s)]"
+        crop_bb = (frame.logical_diff_bbox or frame.diff_bbox) if frame_mode == "diff_crop" else None
+        ax_nodes = self.ax.all_nodes() if hasattr(self.ax, "all_nodes") else ()
+        outbound_jpeg, masked_n = mask_outbound_jpeg(
+            outbound_jpeg,
+            src_size=(frame.src_width, frame.src_height),
+            hypr=getattr(self.client, "hypr", None),
+            ax_nodes=ax_nodes,
+            policy=policy,
+            crop_bbox=crop_bb,
+            quality=self.config.quality,
+            fail_closed=True,
+        )
+        if masked_n > 0:
+            meta += f"\n[Privacy: masked {masked_n} protected field region(s)]"
         b64 = base64.b64encode(outbound_jpeg).decode("ascii")
         img_detail = "high" if (detail and frame_mode != "diff_crop") else "low"
         return [

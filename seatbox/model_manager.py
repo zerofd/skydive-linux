@@ -60,6 +60,25 @@ MODEL_PACKS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "qwen3vl-4b": {
+        "license": "Apache-2.0",
+        "source": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF",
+        "approx_mb": 2815,
+        "files": [
+            {
+                "name": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+                "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+                "sha256": "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a",
+                "bytes": 2497281664,
+            },
+            {
+                "name": "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf",
+                "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf",
+                "sha256": "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d",
+                "bytes": 453974304,
+            },
+        ],
+    },
 }
 
 

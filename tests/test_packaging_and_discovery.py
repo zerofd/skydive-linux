@@ -41,9 +41,13 @@ def test_find_wl_binary_precedence(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_doctor_reports_missing_compositor_diagnostic(monkeypatch):
+async def test_doctor_reports_missing_compositor_diagnostic(monkeypatch, tmp_path):
     from seatbox.doctor import run_doctor
 
+    fake_wl = tmp_path / "seatbox_wl"
+    fake_wl.write_text("#!/bin/sh\n")
+    fake_wl.chmod(0o755)
+    monkeypatch.setenv("SEATBOX_WL_BIN", str(fake_wl))
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
     rep = await run_doctor()
@@ -52,6 +56,24 @@ async def test_doctor_reports_missing_compositor_diagnostic(monkeypatch):
     assert "source" in rep["binary"]
     assert rep["wayland"]["ok"] is False
     assert "WAYLAND_DISPLAY" in str(rep["wayland"].get("error", "")) or rep["wayland"].get("error") == "no_wayland_display"
+
+
+@pytest.mark.asyncio
+async def test_doctor_reports_missing_binary_diagnostic(monkeypatch, tmp_path):
+    from seatbox.doctor import run_doctor
+
+    missing = tmp_path / "nonexistent_seatbox_wl"
+    monkeypatch.setenv("SEATBOX_WL_BIN", str(missing))
+    monkeypatch.setattr("seatbox.native_client.DEFAULT_WL_BIN", missing)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
+    rep = await run_doctor()
+    assert rep["mode"] == "unavailable"
+    assert rep["ok"] is False
+    assert rep["binary"]["exists"] is False
+    assert rep["wayland"]["ok"] is False
+    assert rep["wayland"]["error"] == "binary_missing"
 
 
 def test_native_makefile_builds_from_clean_archive_parallel(tmp_path):

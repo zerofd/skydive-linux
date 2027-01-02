@@ -115,6 +115,18 @@ def cmd_ax(app: str | None) -> None:
     print(f"--- count={res.get('count', 0)} mode={res.get('mode')} ---", file=sys.stderr)
 
 
+def _parse_json_arg(raw: str, arg_name: str, *, expected: str = "valid JSON") -> Any:
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(
+            f"Error: invalid JSON for {arg_name} (line {exc.lineno}, column {exc.colno}): "
+            f"{exc.msg}. Expected {expected}.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+
+
 async def cmd_doctor(as_json: bool = False) -> None:
     from .doctor import run_doctor
 
@@ -136,6 +148,58 @@ async def cmd_doctor(as_json: bool = False) -> None:
         print(f"clipboard: wl-copy={rep['clipboard']['wl_copy']} wl-paste={rep['clipboard']['wl_paste']}")
         opt = rep["optional"]
         print(f"optional: atspi={opt['atspi']} tracking_cv2={opt['tracking_cv2']} pillow={opt['pillow']}")
+
+        iso = rep.get("isolated_seat") or {}
+        if iso.get("available"):
+            print(f"isolated_seat: ok (gpu_render={iso.get('gpu_render_available', False)})")
+        else:
+            print("isolated_seat: unavailable — fix: install sway and dbus-daemon or dbus-run-session")
+
+        pt = rep.get("pointing") or {}
+        pt_ep = pt.get("endpoint", "")
+        pt_ocr = bool(pt.get("ocr_fallback"))
+        if pt.get("reachable"):
+            print(f"pointing: ok (endpoint={pt_ep}, ocr_fallback={pt_ocr})")
+        elif pt_ocr:
+            print(f"pointing: degraded (ocr_fallback=True, endpoint={pt_ep}) — fix: run `seatbox grounder start` for VLM pointing")
+        else:
+            print(f"pointing: unavailable (endpoint={pt_ep}, ocr_fallback=False) — fix: run `seatbox grounder start` or install tesseract")
+
+        au = rep.get("audio") or {}
+        au_whisper = bool(au.get("whisper_reachable"))
+        au_fw = bool(au.get("faster_whisper_installed"))
+        au_mic = str(au.get("mic_capture_tool") or "")
+        if au.get("ptt_ready"):
+            print(f"audio: ok (whisper={au_whisper}, faster_whisper={au_fw}, mic={au_mic or 'ok'})")
+        else:
+            au_hints: list[str] = []
+            if not (au_whisper or au_fw):
+                au_hints.append("start Whisper server or install faster-whisper")
+            if not au_mic:
+                au_hints.append("install pw-record or parec")
+            print(
+                f"audio: unavailable (whisper={au_whisper}, faster_whisper={au_fw}, mic={au_mic or 'missing'})"
+                f" — fix: {' and '.join(au_hints)}"
+            )
+
+        md = rep.get("model") or {}
+        md_cli = md.get("local_cli_providers") or []
+        md_api = bool(md.get("api_key_configured"))
+        md_gr = bool(md.get("local_grounder_reachable"))
+        cli_str = ",".join(str(x) for x in md_cli) if md_cli else "none"
+        if md.get("any_model_ready"):
+            print(f"model: ok (api_key={md_api}, cli={cli_str}, grounder={md_gr})")
+        else:
+            print(
+                f"model: unavailable (api_key={md_api}, cli={cli_str}, grounder={md_gr})"
+                " — fix: set OPENAI_API_KEY/GEMINI_API_KEY/SEATBOX_API_KEY, install a CLI provider, or start the local grounder"
+            )
+
+        degraded = rep.get("degraded") or []
+        if degraded:
+            print(f"degraded: {', '.join(str(d) for d in degraded)}")
+        else:
+            print("degraded: none")
     if not rep["ok"]:
         raise SystemExit(1)
 
@@ -198,7 +262,7 @@ async def cmd_win(args: argparse.Namespace) -> None:
             res.update({"saved": args.out, "w": frame.width, "h": frame.height, "hash": frame.frame_hash, "bytes": len(frame.jpeg_bytes), "cap_ms": frame.cap_ms, "enc_ms": frame.enc_ms})
             print(json.dumps(res, indent=2))
         elif args.win_cmd == "act":
-            actions = json.loads(args.actions)
+            actions = _parse_json_arg(args.actions, "actions", expected="a JSON array of action objects")
             res = await wc.act(
                 args.target,
                 actions,
@@ -236,8 +300,8 @@ async def cmd_proc(args: argparse.Namespace) -> None:
         print(json.dumps({"ok": True, "path": str(store.path), "procedures": store.list_summaries()}, indent=2))
         return
     if args.proc_cmd == "compile":
-        pmap = json.loads(args.param_map) if args.param_map else {}
-        prereqs = json.loads(args.prerequisites) if args.prerequisites else []
+        pmap = _parse_json_arg(args.param_map, "--param-map", expected="a JSON object") if args.param_map else {}
+        prereqs = _parse_json_arg(args.prerequisites, "--prerequisites", expected="a JSON array") if args.prerequisites else []
         try:
             proc = TraceCompiler().compile_and_save(
                 args.trace_path,
@@ -265,7 +329,7 @@ async def cmd_proc(args: argparse.Namespace) -> None:
         if loaded_proc is None:
             print(json.dumps({"ok": False, "status": "absent", "error": f"procedure_not_found:{args.name}"}))
             raise SystemExit(1)
-        params = json.loads(args.params) if args.params else {}
+        params = _parse_json_arg(args.params, "--params", expected="a JSON object") if args.params else {}
         from .safety_guard import is_safe_open_url
 
         for step in loaded_proc.steps:
@@ -321,6 +385,7 @@ def cmd_grounder(args: argparse.Namespace) -> None:
             image_max_tokens=args.image_max_tokens,
             ctx_size=args.ctx_size,
             model_tier=getattr(args, "tier", "2b"),
+            profile=getattr(args, "profile", ""),
             idle_ttl_s=float(getattr(args, "idle_ttl", 300.0)),
         )
         print(json.dumps(res, indent=2))
@@ -340,7 +405,7 @@ async def cmd_chunk(args: argparse.Namespace) -> None:
     from .overlay import OverlayClient
     from .safety_guard import ActionSafetyGuard
 
-    raw_steps = json.loads(args.steps)
+    raw_steps = _parse_json_arg(args.steps, "steps", expected="a JSON array of ActorStep objects")
     if not isinstance(raw_steps, list):
         raise SystemExit("steps must be a JSON array of ActorStep objects")
     client = NativeWaylandClient()
@@ -721,7 +786,10 @@ async def cmd_do(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import __version__
+
     p = argparse.ArgumentParser(prog="seatbox", description="Wayland/wlroots computer-use engine and MCP server")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("bench", help="Benchmark native Wayland capture, TurboJPEG, HyprIPC, and streaming parser")
@@ -809,9 +877,10 @@ def build_parser() -> argparse.ArgumentParser:
     gsub = gr.add_subparsers(dest="grounder_cmd", required=True)
     gsub.add_parser("status", help="Check local grounder health and model paths")
     gstart = gsub.add_parser("start", help="Start local Vulkan llama-server if not running")
-    gstart.add_argument("--image-max-tokens", type=int, default=512)
+    gstart.add_argument("--image-max-tokens", type=int, default=None)
     gstart.add_argument("--ctx-size", type=int, default=4096)
     gstart.add_argument("--tier", choices=["2b", "4b"], default="2b")
+    gstart.add_argument("--profile", default="", help="Optional grounder profile (e.g. dive-vision-0.8b, qwen3vl-2b, qwen3vl-4b)")
     gstart.add_argument("--idle-ttl", type=float, default=300.0)
     gsub.add_parser("stop", help="Stop managed local grounder process")
 

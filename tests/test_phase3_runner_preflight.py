@@ -13,8 +13,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
-websockets = pytest.importorskip("websockets")
 from PIL import Image, ImageDraw
 
 from scripts import arena_proof, run_arena_all13
@@ -239,6 +237,7 @@ async def test_preflight_succeeds_when_fallback_model_is_available() -> None:
 @pytest.mark.asyncio
 async def test_live_preflight_fails_fast_on_401_and_1008_quota() -> None:
     """Loopback WS servers returning HTTP 401 or WS 1008 fail fast (<1s) with auth_error / quota_exhausted."""
+    websockets = pytest.importorskip("websockets")
     secret = "live-secret-key-999"
 
     # Case 1: HTTP 401 handshake rejection
@@ -449,6 +448,7 @@ def test_arena_proof_accepts_live_session_result_manifest(tmp_path: Path) -> Non
 @pytest.mark.asyncio
 async def test_cli_and_mcp_expose_live_transport_option() -> None:
     """CLI arg parsing and MCP seatbox_run_chunk / seatbox_do accept live transport and reject invalid names."""
+    websockets = pytest.importorskip("websockets")
     # 1. seatbox CLI parser (`seatbox do`)
     cli_parser = cli.build_parser()
     parsed_default = cli_parser.parse_args(["do", "click Submit"])
@@ -711,6 +711,7 @@ async def test_http_preflight_rejects_html_empty_json_error_and_malformed_url() 
 @pytest.mark.asyncio
 async def test_ws_preflight_transient_error_and_openai_session_updated_vs_created() -> None:
     """WS preflight fails fast on _TransientErrorEvent and requires session.updated (not session.created) on OpenAI."""
+    websockets = pytest.importorskip("websockets")
     secret = "live-secret-transient-777"
 
     # 1. Gemini Live returning a non-auth/non-quota error frame (e.g. model_not_found) fails fast (<1s)

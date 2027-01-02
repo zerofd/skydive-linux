@@ -22,6 +22,10 @@ _SENSITIVE_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&](?:api_?key|key|token|access_token|secret|password|passwd)=)[^&#\s]+", re.IGNORECASE), r"\1REDACTED"),
     (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._\-]{8,}", re.IGNORECASE), r"\1REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{12,}\b"), "sk-REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])(sk|rk)_live_[A-Za-z0-9]{16,}\b"), r"\1_live_REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{16,}\b"), "hf_REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\b"), "eyJ.REDACTED.JWT"),
+    (re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.\-]*://)([^/\s:@?#]*:[^/\s@?#]+)(@)"), r"\1REDACTED\3"),
     (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{20,}\b"), "AIzaREDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "gh-REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b"), "gh-REDACTED"),
@@ -113,8 +117,10 @@ def extract_window_privacy_rects(
         cls_l = str(win.get("class") or "").strip().lower()
         title_l = str(win.get("title") or "").strip().lower()
         if not cls_l and not title_l:
-            continue
-        if allow_tokens:
+            if not allow_tokens:
+                continue
+            redact = True
+        elif allow_tokens:
             allowed = any((tok in cls_l or tok in title_l) for tok in allow_tokens)
             redact = not allowed
         else:
@@ -244,3 +250,76 @@ def mask_jpeg_regions(
     out = io.BytesIO()
     rgb.save(out, format="JPEG", quality=int(quality), subsampling=0)
     return out.getvalue(), masked
+
+
+def mask_outbound_jpeg(
+    jpeg_bytes: bytes,
+    *,
+    src_size: tuple[int, int],
+    hypr: Any = None,
+    ax_nodes: Iterable[Any] = (),
+    policy: Any = None,
+    crop_bbox: tuple[int, int, int, int] | None = None,
+    quality: int = 82,
+    fail_closed: bool = True,
+) -> tuple[bytes, int]:
+    """Apply window and protected-field privacy masking on outbound JPEG egress.
+
+    Respects `policy.mask_protected_regions` (defaults to True when `policy` is None)
+    and always enforces masking when `SEATBOX_PRIVACY_ALLOWLIST` or
+    `SEATBOX_PRIVACY_REQUIRED` is set. Raises `PrivacyRedactionError` when masking
+    is required and window scanning or JPEG redaction cannot succeed.
+    """
+    import os
+
+    if not jpeg_bytes:
+        return jpeg_bytes, 0
+    explicit_strict = (
+        bool(os.environ.get("SEATBOX_PRIVACY_ALLOWLIST", "").strip())
+        or os.environ.get("SEATBOX_PRIVACY_REQUIRED", "").strip().lower() in ("1", "true", "yes")
+    )
+    policy_mask = policy is None or bool(getattr(policy, "mask_protected_regions", True))
+    if not policy_mask and not explicit_strict:
+        return jpeg_bytes, 0
+
+    rects: list[tuple[int, int, int, int]] = []
+    had_window_provider = False
+    if hypr is not None and bool(getattr(hypr, "available", False)):
+        clients_fn = getattr(hypr, "clients", None)
+        if callable(clients_fn):
+            had_window_provider = True
+            try:
+                active_ws: set[int] = set()
+                monitors_fn = getattr(hypr, "monitors", None)
+                if callable(monitors_fn):
+                    for m in monitors_fn() or ():
+                        ws_id = (m.get("activeWorkspace") or {}).get("id")
+                        if ws_id is not None:
+                            active_ws.add(int(ws_id))
+                rects.extend(
+                    extract_window_privacy_rects(
+                        clients_fn() or (),
+                        active_workspace_ids=active_ws or None,
+                    )
+                )
+            except Exception as exc:
+                if fail_closed or explicit_strict:
+                    raise PrivacyRedactionError(f"hypr_privacy_scan_failed:{type(exc).__name__}") from exc
+        elif explicit_strict:
+            raise PrivacyRedactionError("hypr_clients_unavailable_for_privacy_mask")
+
+    if not had_window_provider and explicit_strict:
+        raise PrivacyRedactionError("privacy_mask_required_but_no_window_scanner_available")
+
+    if ax_nodes:
+        rects.extend(extract_protected_rects(ax_nodes=ax_nodes))
+    if not rects:
+        return jpeg_bytes, 0
+    return mask_jpeg_regions(
+        jpeg_bytes,
+        rects,
+        src_size=src_size,
+        crop_bbox=crop_bbox,
+        quality=quality,
+        fail_closed=fail_closed or explicit_strict,
+    )

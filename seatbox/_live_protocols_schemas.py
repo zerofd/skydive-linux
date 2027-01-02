@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from .planner_parsing import REALTIME_TOOL_DEFAULTS
+
 @dataclass(frozen=True)
 class ConnectSpec:
     """WebSocket connection URL, headers, and scrubbed display URL."""
@@ -259,17 +261,8 @@ def _translate_realtime_tool_call(name: str, args: dict[str, Any]) -> tuple[str,
             step[k] = v
     if name == "track_object" and "target" not in step:
         step["target"] = "auto"
-    if name == "audio_trigger":
-        step.setdefault("repeat", 60)
-        step.setdefault("sample_notes", -1)
-        step.setdefault("transpose", True)
-        step.setdefault("reset_on_pause_ms", 1000)
-    elif name == "rhythm_lanes":
-        step.setdefault("repeat", 500)
-    elif name == "speech_loop":
-        step.setdefault("repeat", 10)
-    elif name == "select_by_speech":
-        step.setdefault("repeat", 30)
+    for default_k, default_v in REALTIME_TOOL_DEFAULTS.get(name, {}).items():
+        step.setdefault(default_k, default_v)
     if "track_timeout_ms" not in step:
         step["track_timeout_ms"] = 300000
     steps: list[dict[str, Any]] = []

@@ -16,6 +16,16 @@ from typing import Any
 from .policy import SecurityPolicy
 from .seat import SeatHandle
 
+_BLOCKED_CHROMIUM_EXTRA_FLAGS: frozenset[str] = frozenset({
+    "--user-data-dir",
+    "--remote-debugging-port",
+    "--remote-debugging-address",
+    "--remote-allow-origins",
+    "--disable-web-security",
+    "--no-sandbox",
+})
+
+
 def find_chromium_binary() -> str:
     """Resolve the configured executable or find a browser on PATH."""
     configured = os.environ.get("SEATBOX_CHROMIUM_BIN", "").strip()
@@ -146,6 +156,15 @@ class SeatAppLauncher:
         if not ok_app:
             return {"ok": False, "status": "blocked", "error": f"policy_denied:{reason_app}"}
 
+        env_flags = chromium_env_flags()
+        no_sandbox_allowed = "--no-sandbox" in env_flags
+        for raw_arg in extra_args or ():
+            flag = str(raw_arg or "").strip().split("=", 1)[0].lower()
+            if flag in _BLOCKED_CHROMIUM_EXTRA_FLAGS:
+                if flag == "--no-sandbox" and no_sandbox_allowed:
+                    continue
+                return {"ok": False, "status": "blocked", "error": f"policy_denied:disallowed_chromium_arg:{flag}"}
+
         prof = Path(profile_dir).expanduser() if profile_dir is not None else (seat.runtime_dir / "chromium-profile")
         ok_prof, reason_prof = self.policy.check_browser_profile_dir(prof)
         if not ok_prof:
@@ -155,7 +174,6 @@ class SeatAppLauncher:
         port = int(cdp_port) if cdp_port and int(cdp_port) > 0 else _free_loopback_port()
         w = int(seat.output.get("w", 1280))
         h = int(seat.output.get("h", 720))
-        env_flags = chromium_env_flags()
         wlr_renderer = seat.env.get("WLR_RENDERER", "").strip().lower()
         render_node = None if wlr_renderer == "pixman" else (seat.drm_render_node or seat.env.get("WLR_RENDER_DRM_DEVICE"))
         gpu_flags = [] if "--disable-gpu" in env_flags else self.chromium_gpu_flags(render_node)

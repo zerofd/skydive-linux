@@ -29,7 +29,6 @@ from ._chunk_planner_memory import (
 from .fast_actor import ActorRunResult, ActorStep, FastActor
 from .instant_commands import InstantCommandRouter, describe_plan
 from .planner_parsing import (
-    CHUNK_SYSTEM_PROMPT,
     DoResult,
     TieredPlannerRouter as TieredPlannerRouter,
     _compact_prefix_history as _compact_prefix_history,
@@ -72,6 +71,18 @@ from .warm_providers import (
 )
 
 _log = logging.getLogger(__name__)
+
+_SHARED_MODEL_CAPABILITIES: dict[tuple[str, str], dict[str, bool]] = {}
+
+
+def get_shared_model_capabilities() -> dict[tuple[str, str], dict[str, bool]]:
+    """Return the process-wide model capability registry shared across ChunkPlanner instances."""
+    return _SHARED_MODEL_CAPABILITIES
+
+
+def reset_shared_model_capabilities() -> None:
+    """Clear the process-wide model capability registry (useful for isolated tests)."""
+    _SHARED_MODEL_CAPABILITIES.clear()
 
 
 def _wrap_untrusted_text(text: str) -> str:
@@ -207,7 +218,7 @@ class ChunkPlanner:
         self._supports_reasoning_effort = True
         self._supports_json_mode = True
         self._last_capability_key: tuple[str, str] | None = None
-        self._model_capabilities: dict[tuple[str, str], dict[str, bool]] = {}
+        self._model_capabilities: dict[tuple[str, str], dict[str, bool]] = get_shared_model_capabilities()
         self._model_cooldowns: dict[str, float] = get_shared_model_cooldowns()
         self.max_consecutive_empty_turns = max(2, int(max_consecutive_empty_turns))
         self._empty_retry_level: int = 0
@@ -254,7 +265,7 @@ class ChunkPlanner:
 
     def _resolve_system_prompt(self, *, goal: str, mode: str, digest: str) -> tuple[str, list[str]]:
         if self.prompt_profile == "legacy":
-            from .prompt_profiles_arena import LIVE_PROMPT, REACTION_PROMPT
+            from .prompt_profiles_arena import CHUNK_SYSTEM_PROMPT, LIVE_PROMPT, REACTION_PROMPT
 
             return (LIVE_PROMPT if self.realtime else CHUNK_SYSTEM_PROMPT) + REACTION_PROMPT, ["legacy"]
         win_title = ""
@@ -924,7 +935,8 @@ class ChunkPlanner:
                     continue
                 all_planned.extend(s for s in raw_steps if isinstance(s, dict))
 
-                if steps or bool(plan_obj.get("done")):
+                only_wait_settle = bool(steps) and all(s.kind == "wait_settle" for s in steps)
+                if bool(plan_obj.get("done")) or (steps and not only_wait_settle):
                     consecutive_empty_turns = 0
                     self._empty_retry_level = 0
                     _sync_telemetry()
@@ -1279,7 +1291,7 @@ def __getattr__(name: str) -> Any:
         from .prompt_profiles_arena import TURN1_STRATEGY_CHECKLIST
 
         return TURN1_STRATEGY_CHECKLIST
-    if name in ("LIVE_PROMPT", "REACTION_PROMPT"):
+    if name in ("CHUNK_SYSTEM_PROMPT", "LIVE_PROMPT", "REACTION_PROMPT"):
         from . import prompt_profiles_arena
 
         return getattr(prompt_profiles_arena, name)

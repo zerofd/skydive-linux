@@ -25,6 +25,16 @@ if TYPE_CHECKING:
     from .live_session import LiveOmniSession
 
 
+def _is_autonomous_step(step: dict[str, Any]) -> bool:
+    """Return True when a step runs as a continuous autonomous controller (not a single-target hold/track)."""
+    kind = step.get("kind")
+    if kind == "track_object":
+        return str(step.get("target") or "").strip().lower() in ("", "auto", "@auto")
+    if kind == "hold_and_track":
+        return bool(step.get("voice_targets")) or bool(step.get("release_on"))
+    return kind in _AUTONOMOUS_CONTROLLER_KINDS
+
+
 async def execute_live_tool(
     session: LiveOmniSession,
     ws: Any,
@@ -70,18 +80,7 @@ async def execute_live_tool(
                             autonomous_steps = [
                                 s
                                 for s in raw_steps
-                                if isinstance(s, dict)
-                                and (
-                                    s.get("kind") in _AUTONOMOUS_CONTROLLER_KINDS
-                                    or (
-                                        s.get("kind") == "track_object"
-                                        and str(s.get("target") or "").strip().lower() in ("", "auto", "@auto")
-                                    )
-                                    or (
-                                        s.get("kind") == "hold_and_track"
-                                        and (bool(s.get("voice_targets")) or bool(s.get("release_on")))
-                                    )
-                                )
+                                if isinstance(s, dict) and _is_autonomous_step(s)
                             ]
                             has_autonomous = bool(autonomous_steps)
                             reactive_kinds = tuple(sorted({str(s.get("kind")) for s in autonomous_steps})) if has_autonomous else ()
@@ -191,17 +190,25 @@ async def execute_live_tool(
                                 for s in raw_steps
                             ):
                                 latency_ms = round(monotonic_ms() - t0, 3)
+                                note = (
+                                    (
+                                        "hold_and_track needs voice_targets: [\"<field1>\", \"<field2>\", ...] "
+                                        "(or an explicit target) — re-send [click Start (if still visible), "
+                                        "{\"kind\": \"hold_and_track\", \"voice_targets\": [...], "
+                                        "\"release_on\": \"show everything|let go\", \"track_timeout_ms\": 300000}]."
+                                    )
+                                    if is_arena_profile
+                                    else (
+                                        "hold_and_track needs voice_targets: [\"<target1>\", \"<target2>\", ...] "
+                                        "(or an explicit target) with an optional release_on phrase."
+                                    )
+                                )
                                 response = {
                                     "ok": False,
                                     "error": "missing_voice_targets",
                                     "latency_ms": latency_ms,
                                     "silent": False,
-                                    "note": (
-                                        "hold_and_track needs voice_targets: [\"<field1>\", \"<field2>\", ...] "
-                                        "(or an explicit target) — re-send [click Start (if still visible), "
-                                        "{\"kind\": \"hold_and_track\", \"voice_targets\": [...], "
-                                        "\"release_on\": \"show everything|let go\", \"track_timeout_ms\": 300000}]."
-                                    ),
+                                    "note": note,
                                 }
                             elif is_arena_profile and (
                                 mismatch_note := _controller_goal_mismatch(

@@ -14,9 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-
-websockets = pytest.importorskip("websockets")
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw
 
 from seatbox.audio_dsp import (
     AudioDSP,
@@ -191,6 +189,7 @@ def test_audio_dsp_synthetic_phrase_match_transpose_reference_change_and_bpm() -
 
 @pytest.mark.asyncio
 async def test_live_omni_session_mock_ws_lifecycle() -> None:
+    websockets = pytest.importorskip("websockets")
     seat = _MockSeat()
     actor = FastActor(seat)
     motor = LiveMotorController(actor)
@@ -483,3 +482,379 @@ async def test_overlay_asan_headless_sway_integration() -> None:
             except subprocess.TimeoutExpired:
                 sway.kill()
                 sway.wait(timeout=2)
+
+
+def test_realtime_synthetic_e2e_no_top_level_websockets_importorskip() -> None:
+    import ast
+
+    src = Path(__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            if isinstance(fn, ast.Attribute) and fn.attr == "importorskip":
+                args = [a.value for a in node.value.args if isinstance(a, ast.Constant)]
+                assert "websockets" not in args, "Top-level importorskip('websockets') blocks pure unit collection"
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            if isinstance(fn, ast.Attribute) and fn.attr == "importorskip":
+                args = [a.value for a in node.value.args if isinstance(a, ast.Constant)]
+                assert "websockets" not in args, "Top-level importorskip('websockets') blocks pure unit collection"
+
+
+def test_audio_trigger_defaults_single_source_of_truth() -> None:
+    from seatbox import _live_protocols_schemas, planner_parsing
+
+    rt_defaults = planner_parsing.REALTIME_TOOL_DEFAULTS
+    assert _live_protocols_schemas.REALTIME_TOOL_DEFAULTS is rt_defaults
+    assert rt_defaults["audio_trigger"]["sample_notes"] == planner_parsing.AUDIO_TRIGGER_DEFAULT_SAMPLE_NOTES
+    assert planner_parsing.DEFAULT_STEP_REPEATS["audio_trigger"] == 20
+    assert planner_parsing.DEFAULT_STEP_REPEATS["rhythm_lanes"] == 500
+
+    name, translated = _live_protocols_schemas._translate_realtime_tool_call("audio_trigger", {"keys": "space"})
+    assert name == "act"
+    step = translated["steps"][0]
+    for k, v in rt_defaults["audio_trigger"].items():
+        assert step[k] == v
+
+    parsed = planner_parsing._parse_steps_list([{"kind": "audio_trigger", "keys": "space"}], None)
+    assert parsed[0].sample_notes == planner_parsing.AUDIO_TRIGGER_DEFAULT_SAMPLE_NOTES
+    assert parsed[0].repeat == planner_parsing.DEFAULT_STEP_REPEATS["audio_trigger"]
+
+
+@pytest.mark.asyncio
+async def test_autonomous_controller_kinds_include_track_and_hold_with_turn1_reorder() -> None:
+    from seatbox._live_session_dispatch import execute_live_tool
+    from seatbox.live_protocols import _ToolCallEvent
+    from seatbox.live_session import LiveOmniConfig, LiveOmniSession
+
+    assert "track_object" in _AUTONOMOUS_CONTROLLER_KINDS
+    assert "hold_and_track" in _AUTONOMOUS_CONTROLLER_KINDS
+
+    seat = _MockSeat()
+    submitted: list[list[str]] = []
+
+    class _MockMotor:
+        def active_state(self) -> dict[str, Any]:
+            return {"running": False, "job_id": "", "interrupt_count": 0}
+
+        async def submit(self, steps: list[Any], **kwargs: Any) -> str:
+            submitted.append([s.kind for s in steps])
+            return f"job-{len(submitted)}"
+
+        async def interrupt(self, reason: str = "") -> Any:
+            return SimpleNamespace(interrupted=False, job_id="", latency_ms=0.0, released=True, reason=reason)
+
+    class _MockWS:
+        async def send(self, raw: str) -> None:
+            pass
+
+    actor = FastActor(seat)
+    actor._apply_privacy_mask = lambda jpeg, region=None: jpeg  # type: ignore[method-assign]
+    session = LiveOmniSession(
+        actor=actor,
+        config=LiveOmniConfig(protocol="gemini_live", model="gemini-4-live"),
+        motor=_MockMotor(),  # type: ignore[arg-type]
+    )
+    ws = _MockWS()
+    stop_ev = asyncio.Event()
+
+    # Turn 1: [hold_and_track(voice_targets), click Start] reorders to [click, hold_and_track]
+    await execute_live_tool(
+        session,
+        ws,
+        _ToolCallEvent(
+            call_id="r1",
+            name="act",
+            args={
+                "steps": [
+                    {"kind": "hold_and_track", "voice_targets": ["phone"], "release_on": "release"},
+                    {"kind": "click", "target": "@xy:120,80"},
+                ]
+            },
+        ),
+        stop_ev,
+        stop_ev,
+    )
+    assert submitted[0] == ["click", "hold_and_track"]
+    assert session._active_reactive_job is not None
+
+    # Turn 2: [track_object(auto), click Start] reorders to [click, track_object]
+    await execute_live_tool(
+        session,
+        ws,
+        _ToolCallEvent(
+            call_id="r2",
+            name="act",
+            args={
+                "steps": [
+                    {"kind": "track_object"},
+                    {"kind": "click", "target": "@xy:120,80"},
+                ]
+            },
+        ),
+        stop_ev,
+        stop_ev,
+    )
+    assert submitted[1] == ["click", "track_object"]
+    assert session._active_reactive_job is not None
+
+    # Turn 3: single-target hold_and_track stays interruptible (not registered as autonomous lock)
+    await execute_live_tool(
+        session,
+        ws,
+        _ToolCallEvent(
+            call_id="r3",
+            name="act",
+            args={"steps": [{"kind": "hold_and_track", "target": "@xy:120,80"}]},
+        ),
+        stop_ev,
+        stop_ev,
+    )
+    assert submitted[2] == ["hold_and_track"]
+    assert session._active_reactive_job is None
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_cue_classifier_strips_cache_prompt_on_400_and_caches() -> None:
+    import httpx
+
+    from seatbox.live_classifiers import _OpenAICompatCueClassifier
+
+    seen_cache_prompt: list[bool] = []
+    endpoint = "http://127.0.0.1:9/p0003-strict-clf/v1"
+    other_endpoint = "http://127.0.0.1:9/p0003-unrelated-400/v1"
+
+    def strict_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        has_cp = "cache_prompt" in body
+        seen_cache_prompt.append(has_cp)
+        if has_cp:
+            return httpx.Response(400, json={"error": {"message": "Unknown parameter: 'cache_prompt'"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"seen":"cue","key":"2"}'}}]})
+
+    def unrelated_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        seen_cache_prompt.append("cache_prompt" in body)
+        return httpx.Response(400, json={"error": {"message": "invalid image format"}})
+
+    _, jpeg = _make_jpeg_and_rgb(64, 48)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(strict_handler)) as http:
+        clf1 = _OpenAICompatCueClassifier(endpoint, model="strict-m")
+        clf1._client = http
+        out1 = await clf1.classify(jpeg, "pick cue")
+        assert out1 == {"seen": "cue", "key": "2"}
+        assert seen_cache_prompt == [True, False]
+
+        # Second call on same instance omits cache_prompt immediately
+        out2 = await clf1.classify(jpeg, "pick cue")
+        assert out2 == {"seen": "cue", "key": "2"}
+        assert seen_cache_prompt == [True, False, False]
+
+        # New instance for same endpoint/model reuses cached capability
+        clf2 = _OpenAICompatCueClassifier(endpoint, model="strict-m")
+        clf2._client = http
+        out3 = await clf2.classify(jpeg, "pick cue")
+        assert out3 == {"seen": "cue", "key": "2"}
+        assert seen_cache_prompt == [True, False, False, False]
+
+    # Unrelated 400 must NOT poison cache_prompt capability
+    seen_cache_prompt.clear()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unrelated_handler)) as http:
+        clf_u = _OpenAICompatCueClassifier(other_endpoint, model="strict-m")
+        clf_u._client = http
+        assert await clf_u.classify(jpeg, "pick cue") is None
+        assert await clf_u.classify(jpeg, "pick cue") is None
+        assert seen_cache_prompt == [True, True]
+
+
+def test_openai_realtime_adapter_response_timeout_recovery() -> None:
+    from seatbox.live_protocols import OpenAIRealtimeAdapter
+
+    adapter = OpenAIRealtimeAdapter(response_timeout_s=2.0, response_create_min_interval_s=0.1)
+    _, jpeg = _make_jpeg_and_rgb(64, 48)
+
+    out = adapter.encode_tool_response("c1", "act", {"ok": True})
+    assert any(m.get("type") == "response.create" for m in out)
+    assert adapter.response_in_flight is True
+    assert adapter._response_started_s > 0.0
+    started = adapter._response_started_s
+
+    # Within timeout: must NOT emit duplicate response.create
+    m_busy = adapter.build_video_messages(jpeg, significant_delta=True, now_s=started + 1.0)
+    assert not any(m.get("type") == "response.create" for m in m_busy)
+    assert adapter.response_in_flight is True
+
+    # Past timeout: recovers and emits response.create on significant delta
+    m_recover = adapter.build_video_messages(jpeg, significant_delta=True, now_s=started + 2.5)
+    assert any(m.get("type") == "response.create" for m in m_recover)
+    assert adapter.response_in_flight is True
+    assert adapter._response_started_s == started + 2.5
+
+    # Even without significant_delta, stale response_in_flight is cleared past timeout
+    m_clear = adapter.build_video_messages(jpeg, significant_delta=False, now_s=started + 5.0)
+    assert not any(m.get("type") == "response.create" for m in m_clear)
+    assert adapter.response_in_flight is False
+    assert adapter._response_started_s == 0.0
+
+
+@pytest.mark.asyncio
+async def test_live_session_dispatch_guards_arena_release_on_phrasing() -> None:
+    from seatbox._live_session_dispatch import execute_live_tool
+    from seatbox.live_protocols import _ToolCallEvent
+    from seatbox.live_session import LiveOmniConfig, LiveOmniSession
+
+    sent: list[dict[str, Any]] = []
+
+    class _MockMotor:
+        def active_state(self) -> dict[str, Any]:
+            return {"running": False, "job_id": "", "interrupt_count": 0}
+
+        async def submit(self, steps: list[Any], **kwargs: Any) -> str:
+            return "job-1"
+
+        async def interrupt(self, reason: str = "") -> Any:
+            return SimpleNamespace(interrupted=False, job_id="", latency_ms=0.0, released=True, reason=reason)
+
+    class _MockWS:
+        async def send(self, raw: str) -> None:
+            sent.append(json.loads(raw))
+
+    stop_ev = asyncio.Event()
+    ev = _ToolCallEvent(
+        call_id="ht-missing",
+        name="act",
+        args={"steps": [{"kind": "hold_and_track"}]},
+    )
+
+    # Blind general mode must NOT leak Arena release_on phrasing or "click Start"
+    gen_session = LiveOmniSession(
+        actor=FastActor(_MockSeat()),
+        config=LiveOmniConfig(protocol="gemini_live", model="gemini-4-live", prompt_profile="auto"),
+        motor=_MockMotor(),  # type: ignore[arg-type]
+    )
+    await execute_live_tool(gen_session, _MockWS(), ev, stop_ev, stop_ev)
+    gen_resp = sent[-1]["toolResponse"]["functionResponses"][0]["response"]
+    assert gen_resp["ok"] is False and gen_resp["error"] == "missing_voice_targets"
+    assert "show everything|let go" not in gen_resp["note"]
+    assert "click Start" not in gen_resp["note"]
+
+    # Arena profile keeps explicit Arena phrasing
+    arena_session = LiveOmniSession(
+        actor=FastActor(_MockSeat()),
+        config=LiveOmniConfig(protocol="gemini_live", model="gemini-4-live", prompt_profile="realtime-bench"),
+        motor=_MockMotor(),  # type: ignore[arg-type]
+    )
+    await execute_live_tool(arena_session, _MockWS(), ev, stop_ev, stop_ev)
+    arena_resp = sent[-1]["toolResponse"]["functionResponses"][0]["response"]
+    assert arena_resp["ok"] is False and arena_resp["error"] == "missing_voice_targets"
+    assert "show everything|let go" in arena_resp["note"]
+
+
+@pytest.mark.asyncio
+async def test_chunk_planner_wait_settle_does_not_reset_empty_counter_and_shares_caps() -> None:
+    import httpx
+
+    from seatbox.chunk_planner import ChunkPlanner
+
+    # Part A: empty, empty, wait_settle, empty, empty hits max_consecutive_empty_turns=4
+    plan_seq = [
+        {"steps": [], "done": False, "reply": "empty1"},
+        {"steps": [], "done": False, "reply": "empty2"},
+        {"steps": [{"kind": "wait_settle"}], "done": False, "reply": "waiting"},
+        {"steps": [], "done": False, "reply": "empty3"},
+        {"steps": [], "done": False, "reply": "empty4"},
+    ]
+    idx = 0
+
+    def empty_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal idx
+        obj = plan_seq[min(idx, len(plan_seq) - 1)]
+        idx += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(obj)}}]})
+
+    class _WaitSeat(_MockSeat):
+        async def capture_diff(self, **kwargs: Any) -> Any:
+            await asyncio.sleep(0.002)
+            return SimpleNamespace(
+                jpeg_bytes=self._jpeg,
+                frame_hash="h1",
+                changed=False,
+                full_frame=False,
+                geometry_seq=0,
+            )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(empty_handler)) as http:
+        planner = ChunkPlanner(
+            _WaitSeat(),
+            http_client=http,
+            planner_url="http://localhost/p0003-wait/v1",
+            planner_model="wait-m",
+            planner_api_key="",
+            planner_cli="off",
+            max_consecutive_empty_turns=4,
+        )
+        res = await planner.execute("finish task", mode="live", max_rounds=8)
+        assert res.ok is False
+        assert res.status == "empty_plan_loop"
+        assert res.rounds_executed == 5
+
+    # Part B: shared _model_capabilities across planner instances avoids re-probing HTTP 400
+    seen_re: list[bool] = []
+
+    def cap_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        has_re = "reasoning_effort" in body
+        seen_re.append(has_re)
+        if has_re:
+            return httpx.Response(400, json={"error": "unsupported parameter: reasoning_effort"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"steps":[],"done":true,"reply":"ok"}'}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(cap_handler)) as http:
+        p1 = ChunkPlanner(
+            _MockSeat(),
+            http_client=http,
+            planner_url="http://localhost/p0003-caps/v1",
+            planner_model="shared-cap-m",
+            planner_api_key="",
+            planner_cli="off",
+            reasoning_effort="low",
+        )
+        r1 = await p1.execute("done now", mode="live", max_rounds=1)
+        assert r1.ok is True
+        assert seen_re == [True, False]
+
+        p2 = ChunkPlanner(
+            _MockSeat(),
+            http_client=http,
+            planner_url="http://localhost/p0003-caps/v1",
+            planner_model="shared-cap-m",
+            planner_api_key="",
+            planner_cli="off",
+            reasoning_effort="low",
+        )
+        r2 = await p2.execute("done again", mode="live", max_rounds=1)
+        assert r2.ok is True
+        assert seen_re == [True, False, False]
+
+
+def test_arena_hints_quarantined_from_planner_parsing_and_prompt_registry() -> None:
+    from seatbox import planner_parsing, prompt_profiles_arena, prompt_registry
+
+    pp_src = (REPO_ROOT / "seatbox" / "planner_parsing.py").read_text(encoding="utf-8")
+    pr_src = (REPO_ROOT / "seatbox" / "prompt_registry.py").read_text(encoding="utf-8")
+
+    assert "shell/cup shuffle" not in pp_src
+    assert 'CHUNK_SYSTEM_PROMPT = """' not in pp_src
+    assert "solve_schedule_grid" not in pr_src
+    assert "watch_cue_bars" not in pr_src
+    assert "bridge_gaps" not in pr_src
+    assert "sort_topview" not in pr_src
+    assert "select_by_speech" not in pr_src
+    assert 'REALTIME_BENCH_ADDENDUM = """' not in pr_src
+
+    assert planner_parsing.CHUNK_SYSTEM_PROMPT is prompt_profiles_arena.CHUNK_SYSTEM_PROMPT
+    assert prompt_registry.REALTIME_BENCH_ADDENDUM is prompt_profiles_arena.REALTIME_BENCH_ADDENDUM
+    rb_prompt, rb_names = prompt_registry.build_desktop_system_prompt(profile="realtime-bench")
+    assert "realtime_bench" in rb_names
+    assert "watch_and_track" in rb_prompt

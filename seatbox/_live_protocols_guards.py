@@ -45,6 +45,8 @@ _REACTIVE_STEP_KINDS = frozenset(
 _AUTONOMOUS_CONTROLLER_KINDS = frozenset(
     {
         "watch_and_track",
+        "track_object",
+        "hold_and_track",
         "watch_cue_bars",
         "rhythm_lanes",
         "bridge_gaps",

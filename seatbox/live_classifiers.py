@@ -372,6 +372,10 @@ def normalize_openai_chat_url(base_url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
 
 
+_CACHE_PROMPT_HINT_RE = re.compile(r"cache_prompt|cache\s+prompt", re.IGNORECASE)
+_SHARED_CLASSIFIER_CAPABILITIES: dict[tuple[str, str], dict[str, bool]] = {}
+
+
 class _OpenAICompatCueClassifier:
     """Lightweight OpenAI-compatible local VLM cue classifier (zero cloud quota)."""
 
@@ -381,6 +385,7 @@ class _OpenAICompatCueClassifier:
         self._api_key = str(api_key or "")
         self._client: Any = None
         self._lock = asyncio.Lock()
+        self._capabilities: dict[tuple[str, str], dict[str, bool]] = _SHARED_CLASSIFIER_CAPABILITIES
 
     async def _ensure_client(self) -> Any:
         if self._client is None:
@@ -396,11 +401,11 @@ class _OpenAICompatCueClassifier:
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        payload = {
+        cap_entry = self._capabilities.setdefault((self._endpoint, self._model), {"cache_prompt": True})
+        payload: dict[str, Any] = {
             "model": self._model,
             "temperature": 0.0,
             "max_tokens": 36,
-            "cache_prompt": True,
             "messages": [
                 {
                     "role": "user",
@@ -411,13 +416,26 @@ class _OpenAICompatCueClassifier:
                 }
             ],
         }
+        if cap_entry.get("cache_prompt", True):
+            payload["cache_prompt"] = True
         async with self._lock:
             try:
                 client = await self._ensure_client()
-                resp = await client.post(self._endpoint, json=payload, headers=headers)
-                if resp.status_code != 200:
+                resp = None
+                for _attempt in range(2):
+                    resp = await client.post(self._endpoint, json=payload, headers=headers)
+                    if resp.status_code == 400 and "cache_prompt" in payload:
+                        err_text = str(getattr(resp, "text", "") or "")
+                        if _CACHE_PROMPT_HINT_RE.search(err_text):
+                            payload.pop("cache_prompt", None)
+                            cap_entry["cache_prompt"] = False
+                            continue
+                    break
+                if resp is None or resp.status_code != 200:
                     logging.getLogger(__name__).warning(
-                        "Cue classifier HTTP %s from %s", resp.status_code, self._endpoint
+                        "Cue classifier HTTP %s from %s",
+                        resp.status_code if resp is not None else "none",
+                        self._endpoint,
                     )
                     return None
                 data = resp.json()

@@ -48,18 +48,14 @@ CANVAS_DRAW_ADDENDUM = """[Canvas & Drawing Rules]
 GUIDE_MODE_ADDENDUM = """[Guide Mode Rules]
 - Emit ONLY {"kind":"annotate","card_rect":[x,y,w,h],"text":"..."} or target clicks to highlight — runtime highlights targets with Glass HUD without posting OS inputs."""
 
-REALTIME_BENCH_ADDENDUM = """[60-FPS Real-Time Controllers — bundle with Start click on Turn 1 ONLY when screen & rules clearly match]
-- watch_and_track(repeat, follow_cursor:true, click_after:true): identical objects physically shuffling/swapping.
-- match_silhouettes / match_color_row / solve_schedule_grid: dashed silhouette matching, cycling color-bulb matching, or colored-header schedule badge grid.
-- bridge_gaps(repeat:200): side-scrolling walker drawing bridges across open gaps.
-- sort_topview(repeat:60): 3D orthographic 'Top view · drag' conveyor color sorting with A/B/C bins.
-- select_by_speech(repeat:30): single-image slideshow + thumbnail grid chosen by spoken time references.
-- audio_trigger(keys, sample_notes:-1, transpose:true, reset_on_pause_ms:1000, repeat:60): melody/phrase audio trigger.
-- speech_loop(keys, interval_ms:140, addressee, stop_keys, repeat:10): repeated key while listening for addressed stop command.
-- rhythm_lanes(keys, black_keys, repeat:500): falling notes onto visible labeled piano keyboard.
-- watch_cue_bars(keys:"1,2,3,4,5", repeat:60): dark-stage filmstrip with shrinking 'Ready'->'Play now' countdown bars.
-- hold_and_track(voice_targets, release_on): press-and-hold redacting moving labeled fields.
-- watch_trigger / servo_target / hold_key: low-latency visual impact or velocity-lead aiming."""
+def __getattr__(name: str) -> object:
+    # Lazily expose Arena addendum so importing prompt_registry never loads benchmark prompt text.
+    if name == "REALTIME_BENCH_ADDENDUM":
+        from . import prompt_profiles_arena
+
+        return getattr(prompt_profiles_arena, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _SPREADSHEET_RE = re.compile(
     r"\b(?:spreadsheet|libreoffice\s*calc|google\s*sheets|excel|formula\s*bar|name\s*box|"
@@ -93,6 +89,8 @@ def select_domain_addenda(
         out.append(("canvas_draw", CANVAS_DRAW_ADDENDUM))
 
     if profile == "realtime-bench":
+        from .prompt_profiles_arena import REALTIME_BENCH_ADDENDUM
+
         out.append(("realtime_bench", REALTIME_BENCH_ADDENDUM))
 
     return out

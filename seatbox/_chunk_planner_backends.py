@@ -95,7 +95,7 @@ async def plan_chunk_with_cli(
         system_prompt, addenda_names = planner._resolve_system_prompt(goal=goal, mode=mode, digest=digest)
         turn_parts = [
             f"Mode: {mode}\nGoal: {goal}",
-            f"Previous rounds:\n{hist_txt}",
+            f"Previous rounds:\n{_wrap_untrusted_text(hist_txt) if hist_txt and hist_txt != '(none)' else '(none)'}",
         ]
         if mem_txt:
             turn_parts.append(_wrap_untrusted_text(mem_txt))
@@ -116,7 +116,7 @@ async def plan_chunk_with_cli(
         if app_mem_txt:
             turn_parts.append(_wrap_untrusted_text(app_mem_txt))
         if reflection_hint:
-            turn_parts.append(f"Reflection note: {reflection_hint}")
+            turn_parts.append(f"Reflection note: {_wrap_untrusted_text(reflection_hint)}")
         turn_parts.append("Inspect the attached screenshot(s) and return ONLY the JSON object.")
 
         # Phase 1: Warm persistent BYOS CLI session (0ms cold start, cli_isolation, streaming deltas, token/turn rollover)
@@ -412,7 +412,7 @@ async def plan_chunk_with_llm(
             else:
                 turn_lines.append(f"[Pinned Visual Memory]:\n{wrapped_vmem}")
         if last_feedback:
-            turn_lines.append(f"Previous round outcome: {last_feedback}")
+            turn_lines.append(f"Previous round outcome: {_wrap_untrusted_text(last_feedback)}")
         if strip_uri:
             turn_lines.append(
                 "[Transient screen changes strip attached as image 2: shows brief flash reveals/overlays that appeared T-X.Xs before the current screenshot.]"
@@ -420,7 +420,7 @@ async def plan_chunk_with_llm(
         if digest:
             turn_lines.append(f"Structured UI digest:\n{_wrap_untrusted_text(digest)}")
         if reflection_hint:
-            turn_lines.append(f"[Reflect] {reflection_hint}")
+            turn_lines.append(f"[Reflect] {_wrap_untrusted_text(reflection_hint)}")
         if planner._empty_retry_level >= 2:
             turn_lines.append(
                 'REQUIRED: Return JSON with at least 1 concrete step object in "steps" '
@@ -443,7 +443,11 @@ async def plan_chunk_with_llm(
         )
     else:
         hist_txt = "\n".join(f"- {h}" for h in history[-4:]) if history else "(none)"
-        parts = [f"Mode: {mode}", f"Goal: {goal}", f"Previous rounds:\n{hist_txt}"]
+        parts = [
+            f"Mode: {mode}",
+            f"Goal: {goal}",
+            f"Previous rounds:\n{_wrap_untrusted_text(hist_txt) if history else '(none)'}",
+        ]
         if mem_txt:
             parts.append(_wrap_untrusted_text(mem_txt))
         if visual_mem_txt:
@@ -461,7 +465,7 @@ async def plan_chunk_with_llm(
         if digest:
             parts.append(f"Structured UI digest:\n{_wrap_untrusted_text(digest)}")
         if reflection_hint:
-            parts.append(f"[Reflect] {reflection_hint}")
+            parts.append(f"[Reflect] {_wrap_untrusted_text(reflection_hint)}")
         if planner._empty_retry_level >= 2:
             parts.append(
                 'REQUIRED: Return JSON with at least 1 concrete step object in "steps" '

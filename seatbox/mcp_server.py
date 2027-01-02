@@ -23,10 +23,11 @@ from .fast_actor import ActorStep, FastActor
 from .input_guard import UserInputConflict
 from .overlay import OverlayClient
 from .policy import resolve_live_api_key, validate_live_ws_endpoint
+from .privacy_mask import PrivacyRedactionError, mask_outbound_jpeg
 from .procedures import ProcedureRunner, ProcedureStore, procedure_from_dict
 from .router import ActionContext, ActionRouter
 from .runtime import SeatboxRuntime, build_runtime
-from .safety_guard import ActionSafetyGuard, is_safe_open_url
+from .safety_guard import ActionSafetyGuard, inspect_action_dict, is_safe_open_url
 from .seat import SeatConfig
 from .session_registry import SessionRegistry
 from .timing import monotonic_ms
@@ -53,6 +54,7 @@ class SeatboxMCPServer:
         self.timing = self._rt.timing
         self.fence = self._rt.fence
         self.guard = self._rt.guard
+        self.safety_guard = ActionSafetyGuard(review_mode="block")
         self.ax = self._rt.ax
         self.vfs = self._rt.vfs
         self.executor = self._rt.executor
@@ -297,14 +299,34 @@ class SeatboxMCPServer:
 
     async def _handle_snapshot(self, args: dict[str, Any]) -> dict[str, Any]:
         rt, seat_key = self._get_runtime(args.get("seat_id"))
+        crop_arg = args.get("crop")
+        coord_space = str(args.get("coord_space", "normalized"))
+        quality = int(args.get("quality", 82))
+        crop_bbox = self._resolve_crop(crop_arg, coord_space, rt=rt) if crop_arg is not None else None
         frame = await self._capture(
             scale=float(args.get("scale", 0.6667)),
-            quality=int(args.get("quality", 82)),
-            crop=args.get("crop"),
-            coord_space=str(args.get("coord_space", "normalized")),
+            quality=quality,
+            crop=crop_arg,
+            coord_space=coord_space,
             rt=rt,
             seat_key=seat_key,
         )
+        try:
+            outbound_jpeg, masked_n = mask_outbound_jpeg(
+                frame.jpeg_bytes,
+                src_size=(frame.src_width, frame.src_height),
+                hypr=getattr(rt.client, "hypr", None),
+                policy=getattr(rt.executor, "policy", None),
+                crop_bbox=crop_bbox,
+                quality=quality,
+                fail_closed=True,
+            )
+        except PrivacyRedactionError as exc:
+            return {"content": [{"type": "text", "text": json.dumps({
+                "ok": False,
+                "status": "blocked",
+                "error": f"privacy_redaction_failed:{exc}",
+            })}]}
         win = rt.client.hypr.active_window() if rt.client.hypr.available else {}
         pos = rt.client.hypr.cursor_pos() if rt.client.hypr.available else None
         ax_res = rt.ax.snapshot_atspi(disable_diff=bool(args.get("disable_diff", False))) if args.get("include_ax", False) else {}
@@ -322,13 +344,14 @@ class SeatboxMCPServer:
             "cap_ms": frame.cap_ms,
             "enc_ms": frame.enc_ms,
             "hash": frame.frame_hash,
+            "privacy_masked_rects": masked_n,
             "active_window": {"class": win.get("class"), "title": win.get("title"), "address": win.get("address")} if win else None,
             "ax": ax_res,
         }
         return {
             "content": [
                 {"type": "text", "text": json.dumps(meta)},
-                {"type": "image", "data": base64.b64encode(frame.jpeg_bytes).decode("ascii"), "mimeType": "image/jpeg"},
+                {"type": "image", "data": base64.b64encode(outbound_jpeg).decode("ascii"), "mimeType": "image/jpeg"},
             ]
         }
 
@@ -337,6 +360,12 @@ class SeatboxMCPServer:
         batch_space = str(args["coord_space"]) if "coord_space" in args else None
         batch_speed = str(args["cursor_speed"]) if "cursor_speed" in args else None
         actions = args.get("actions", [])
+        active_app = ""
+        hypr = getattr(rt.client, "hypr", None)
+        if hypr is not None and bool(getattr(hypr, "available", False)):
+            with contextlib.suppress(Exception):
+                aw = hypr.active_window() or {}
+                active_app = str(aw.get("class") or aw.get("initialClass") or "").strip()
         if isinstance(actions, list):
             for idx_a, act in enumerate(actions):
                 if not isinstance(act, dict):
@@ -357,6 +386,29 @@ class SeatboxMCPServer:
                             error="unsafe_url_scheme_or_syntax",
                         )
                         return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+                verdict = inspect_action_dict(
+                    self.safety_guard,
+                    act,
+                    active_app=active_app,
+                    context={"seat_id": seat_key, "step": idx_a},
+                )
+                if not verdict.safe:
+                    err_s = (
+                        "unsafe_url_scheme_or_syntax"
+                        if verdict.reason == "unsafe_url_scheme_or_syntax"
+                        else f"blocked_safety:{verdict.matched_term}"
+                    )
+                    payload = make_batch_result(
+                        ok=False,
+                        status="blocked",
+                        results=[],
+                        total_actions=len(actions),
+                        failed_step=idx_a,
+                        completed_prefix=0,
+                        error=err_s,
+                    )
+                    payload["review_prompt"] = verdict.to_review_prompt(include_token=False)
+                    return {"content": [{"type": "text", "text": json.dumps(payload)}]}
         assert rt.baton is not None
         b_ok, b_err = rt.baton.check_agent_allowed()
         if not b_ok:
@@ -404,6 +456,22 @@ class SeatboxMCPServer:
             frame = await self._settle_capture(prev_hash, settle_ms)
         else:
             frame = await self._settle_capture(prev_hash, settle_ms, rt=rt, seat_key=seat_key)
+        try:
+            outbound_jpeg, masked_n = mask_outbound_jpeg(
+                frame.jpeg_bytes,
+                src_size=(frame.src_width, frame.src_height),
+                hypr=getattr(rt.client, "hypr", None),
+                policy=getattr(rt.executor, "policy", None),
+                quality=82,
+                fail_closed=True,
+            )
+        except PrivacyRedactionError as exc:
+            payload["frame"] = {
+                "seat_id": seat_key,
+                "blocked": True,
+                "error": f"privacy_redaction_failed:{exc}",
+            }
+            return {"content": [{"type": "text", "text": json.dumps(payload)}]}
         win = rt.client.hypr.active_window() if rt.client.hypr.available else None
         obs = rt.observations.record(frame, window=win, ax_revision=getattr(rt.ax, "revision", 0))
         payload["frame"] = {
@@ -414,6 +482,7 @@ class SeatboxMCPServer:
             "cap_ms": frame.cap_ms,
             "enc_ms": frame.enc_ms,
             "hash": frame.frame_hash,
+            "privacy_masked_rects": masked_n,
             "changed": (bool(prev_hash) and frame.frame_hash != prev_hash),
         }
         if args.get("include_ax", False):
@@ -421,7 +490,7 @@ class SeatboxMCPServer:
         return {
             "content": [
                 {"type": "text", "text": json.dumps(payload)},
-                {"type": "image", "data": base64.b64encode(frame.jpeg_bytes).decode("ascii"), "mimeType": "image/jpeg"},
+                {"type": "image", "data": base64.b64encode(outbound_jpeg).decode("ascii"), "mimeType": "image/jpeg"},
             ]
         }
 

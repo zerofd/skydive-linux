@@ -692,11 +692,14 @@ class OpenAIRealtimeAdapter(LiveProtocolAdapter):
         max_retained_frames: int = 4,
         max_retained_recall_sheets: int = 1,
         response_create_min_interval_s: float = 0.5,
+        response_timeout_s: float = 10.0,
     ) -> None:
         self.max_retained_frames = max(1, int(max_retained_frames))
         self.max_retained_recall_sheets = max(1, int(max_retained_recall_sheets))
         self.response_create_min_interval_s = max(0.0, float(response_create_min_interval_s))
+        self.response_timeout_s = max(1.0, float(response_timeout_s))
         self.response_in_flight: bool = False
+        self._response_started_s: float = 0.0
         self._last_response_create_s: float = 0.0
         self._item_seq: int = 0
         self._frame_item_ids: deque[str] = deque()
@@ -704,6 +707,7 @@ class OpenAIRealtimeAdapter(LiveProtocolAdapter):
 
     def reset_connection_state(self) -> None:
         self.response_in_flight = False
+        self._response_started_s = 0.0
         self._last_response_create_s = 0.0
         self._frame_item_ids.clear()
         self._recall_item_ids.clear()
@@ -711,12 +715,25 @@ class OpenAIRealtimeAdapter(LiveProtocolAdapter):
     def on_inbound_event(self, ev: _InboundEvent) -> None:
         if isinstance(ev, _ResponseStateEvent):
             self.response_in_flight = ev.in_flight
+            self._response_started_s = monotonic_s() if ev.in_flight else 0.0
+
+    def _clear_stale_response(self, now_s: float) -> bool:
+        if (
+            self.response_in_flight
+            and self._response_started_s > 0.0
+            and (now_s - self._response_started_s) >= self.response_timeout_s
+        ):
+            self.response_in_flight = False
+            self._response_started_s = 0.0
+            return True
+        return False
 
     def _next_item_id(self, prefix: str) -> str:
         self._item_seq += 1
         return f"{prefix}_{self._item_seq}"
 
     def _can_emit_response_create(self, *, force: bool, now_s: float) -> bool:
+        self._clear_stale_response(now_s)
         if self.response_in_flight:
             return False
         if force or self._last_response_create_s <= 0.0:
@@ -817,10 +834,12 @@ class OpenAIRealtimeAdapter(LiveProtocolAdapter):
         self._frame_item_ids.append(str(create_msg["item"]["id"]))
         msgs.append(create_msg)
         ts = now_s if now_s > 0.0 else monotonic_s()
+        self._clear_stale_response(ts)
         trigger = is_first or (not motor_running and (significant_delta or bool(motor_note)))
         if trigger and self._can_emit_response_create(force=is_first, now_s=ts):
             msgs.append({"type": "response.create"})
             self.response_in_flight = True
+            self._response_started_s = ts
             self._last_response_create_s = ts
         return msgs
 
@@ -865,13 +884,12 @@ class OpenAIRealtimeAdapter(LiveProtocolAdapter):
         create_msg = self.encode_recall_sheet(jpeg_bytes, description)
         self._recall_item_ids.append(str(create_msg["item"]["id"]))
         msgs.append(create_msg)
-        if trigger_response and self._can_emit_response_create(
-            force=False,
-            now_s=now_s if now_s > 0.0 else monotonic_s(),
-        ):
+        ts = now_s if now_s > 0.0 else monotonic_s()
+        if trigger_response and self._can_emit_response_create(force=False, now_s=ts):
             msgs.append({"type": "response.create"})
             self.response_in_flight = True
-            self._last_response_create_s = now_s if now_s > 0.0 else monotonic_s()
+            self._response_started_s = ts
+            self._last_response_create_s = ts
         return msgs
 
     def encode_tool_response(
@@ -880,8 +898,10 @@ class OpenAIRealtimeAdapter(LiveProtocolAdapter):
         name: str,
         response: dict[str, Any],
     ) -> list[dict[str, Any]]:
+        now = monotonic_s()
         self.response_in_flight = True
-        self._last_response_create_s = monotonic_s()
+        self._response_started_s = now
+        self._last_response_create_s = now
         return [
             {
                 "type": "conversation.item.create",

@@ -17,8 +17,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-
-websockets = pytest.importorskip("websockets")
 from PIL import Image, ImageDraw
 
 from seatbox.fast_actor import ActorStep, FastActor
@@ -167,6 +165,7 @@ def _server_url(server: Any) -> str:
 @pytest.mark.asyncio
 async def test_gemini_live_loopback_streams_video_and_pcm_and_executes_barge_in_tool_calls():
     """Real loopback Gemini Live WS server: setup, JPEG+PCM streaming, <50ms mid-action barge-in, toolResponse, done."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004)
     actor = FastActor(seat)
     audio = _FakeAudioTranscriber()
@@ -416,6 +415,7 @@ async def test_gemini_live_loopback_streams_video_and_pcm_and_executes_barge_in_
 @pytest.mark.asyncio
 async def test_openai_realtime_loopback_protocol_and_clean_disconnect_release():
     """OpenAI Realtime WS loopback: session.update, audio/image streaming, tool call, abrupt disconnect releases holds."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004, with_release_all=True)
     actor = FastActor(seat)
     audio = _FakeAudioTranscriber()
@@ -564,6 +564,7 @@ async def test_openai_realtime_loopback_protocol_and_clean_disconnect_release():
 @pytest.mark.asyncio
 async def test_live_session_fails_fast_on_auth_or_quota_close_code():
     """WS close 1008 quota, HTTP 401/429 handshake rejections, and OpenAI quota error abort immediately with 0 retries."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.002)
 
     # Case 1: Immediate WS close code 1008 ("quota exceeded")
@@ -681,6 +682,7 @@ async def test_live_session_fails_fast_on_auth_or_quota_close_code():
 @pytest.mark.asyncio
 async def test_live_session_memory_pin_crop_and_recall_and_privacy_mask():
     """memory_pin_crop + memory_recall injects recall sheet over WS, privacy mask runs on all frames, secrets scrubbed."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.002)
     actor = FastActor(seat)
     traces: list[dict[str, Any]] = []
@@ -821,6 +823,7 @@ async def test_live_session_memory_pin_crop_and_recall_and_privacy_mask():
 @pytest.mark.asyncio
 async def test_gemini_live_tool_call_cancellation_interrupts_motor():
     """Gemini Live toolCallCancellation mid-hold_and_track immediately interrupts motor and releases left button."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004, with_release_all=True)
     actor = FastActor(seat)
     traces: list[dict[str, Any]] = []
@@ -914,6 +917,7 @@ async def test_gemini_live_tool_call_cancellation_interrupts_motor():
 @pytest.mark.asyncio
 async def test_live_session_go_away_reconnects_and_releases_hold():
     """Gemini Live goAway releases active hold, reconnects within max_reconnects, and finishes cleanly."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004, with_release_all=True)
     actor = FastActor(seat)
     conn_count = 0
@@ -1118,6 +1122,7 @@ def test_adapters_build_default_endpoints_and_scrub_keys():
 @pytest.mark.asyncio
 async def test_stop_current_action_tool_and_normal_close_quota_reason():
     """stop_current_action interrupts hold cleanly with receipt; WS 1000 with quota reason fails fast."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004, with_release_all=True)
     actor = FastActor(seat)
     stop_receipt: dict[str, Any] = {}
@@ -1213,6 +1218,7 @@ async def test_stop_current_action_tool_and_normal_close_quota_reason():
 @pytest.mark.asyncio
 async def test_openai_realtime_response_create_cadence_and_bounded_image_context():
     """OpenAI Realtime emits response.create after first frame & idle deltas, and bounds retained image items."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.002)
     actor = FastActor(seat)
 
@@ -1354,6 +1360,7 @@ async def test_openai_realtime_response_create_cadence_and_bounded_image_context
 @pytest.mark.asyncio
 async def test_cross_thread_pcm_delivery_from_os_thread():
     """PCM chunks delivered from a real OS threading.Thread arrive cleanly over Gemini Live WS."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004)
     actor = FastActor(seat)
     audio = _FakeAudioTranscriber()
@@ -1418,6 +1425,7 @@ async def test_cross_thread_pcm_delivery_from_os_thread():
 @pytest.mark.asyncio
 async def test_safety_guard_blocks_act_without_interrupting_safe_active_job():
     """Pre-submit ActionSafetyGuard blocks destructive act calls without interrupting an active safe job."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004)
     actor = FastActor(seat)
     tool_resps: dict[str, dict[str, Any]] = {}
@@ -1509,6 +1517,7 @@ async def test_safety_guard_blocks_act_without_interrupting_safe_active_job():
 @pytest.mark.asyncio
 async def test_malformed_json_tool_arguments_rejected_cleanly():
     """Malformed JSON tool arguments on done and act return invalid_json_arguments without executing."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.002)
     actor = FastActor(seat)
     tool_outputs: dict[str, dict[str, Any]] = {}
@@ -1567,6 +1576,7 @@ async def test_malformed_json_tool_arguments_rejected_cleanly():
 @pytest.mark.asyncio
 async def test_caller_owned_motor_survives_run_and_session_reusable():
     """Caller-owned LiveMotorController stays open after run() & close(); owned session is reusable across runs."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.002)
     actor = FastActor(seat)
     run_counter = 0
@@ -1656,6 +1666,7 @@ async def test_caller_owned_motor_survives_run_and_session_reusable():
 @pytest.mark.asyncio
 async def test_batched_memory_pin_crop_and_recall_execute_in_order():
     """Batched [memory_pin_crop, memory_recall] in one toolCall message executes strictly in arrival order."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.015)
     actor = FastActor(seat)
     response_order: list[str] = []
@@ -1734,6 +1745,7 @@ async def test_max_duration_respected_against_hanging_close_and_releases_motor_f
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Against a peer that ignores WS Close frames, motor releases BEFORE ws.close() and max_duration_s stays bounded."""
+    websockets = pytest.importorskip("websockets")
     seat = _InstrumentedSeat(frame_delay_s=0.004, with_release_all=True)
     actor = FastActor(seat)
     ws_close_started_at: list[float] = []
@@ -1929,6 +1941,7 @@ class _NativeWaylandLiveSeat(_InstrumentedSeat):
 @pytest.mark.asyncio
 async def test_wayland_client_survives_goaway_reconnect_done_and_recovers_after_interrupt():
     """Cooperative video_task drain preserves proc on goAway/done; mid-key cancel auto-recovers & survives for reuse."""
+    websockets = pytest.importorskip("websockets")
     seat = _NativeWaylandLiveSeat(frame_delay_s=0.035, key_down_delay_s=0.09)
     actor = FastActor(seat)
     motor = LiveMotorController(actor, cooperative_grace_s=0.005, release_timeout_s=0.12)

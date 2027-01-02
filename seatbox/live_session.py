@@ -565,11 +565,19 @@ class LiveOmniSession:
         guard = self.safety_guard
         if guard is None:
             return None
+        active_app = ""
+        app_id_fn = getattr(self.actor, "_active_app_id", None)
+        if callable(app_id_fn):
+            try:
+                active_app = str(app_id_fn() or "")
+            except Exception as exc:
+                _log.debug("active_app lookup failed in _check_safety: %s", exc)
         for step in steps:
             for lbl in _iter_safety_strings(step):
                 verdict = guard.inspect(
                     target_label=lbl,
                     action_type=step.kind,
+                    active_app=active_app,
                     context={"session_id": id(self), "action_type": step.kind},
                 )
                 if not verdict.safe:

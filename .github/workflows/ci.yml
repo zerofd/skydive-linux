@@ -96,7 +96,7 @@ jobs:
                   "-q",
                   "-m", "not integration",
                   "--timeout=60",
-                  "--cov=seatbox",
+                  "--cov=" + str(p.parent),
                   "--cov-fail-under=50",
                   "--cov-report=term-missing:skip-covered",
                   "--cov-report=xml:coverage.xml",

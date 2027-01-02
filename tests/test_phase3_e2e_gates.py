@@ -15,8 +15,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-
-websockets = pytest.importorskip("websockets")
 from PIL import Image, ImageDraw
 
 from seatbox.audio_dsp import AudioDSP, matches_phrase
@@ -417,6 +415,7 @@ class _BargeInInstrumentedSeat:
 @pytest.mark.asyncio
 async def test_gate3_barge_in_release_under_50ms_zero_stuck_inputs_e2e_live_ws() -> None:
     """Loopback Gemini Live WS -> LiveOmniSession -> LiveMotorController: <=50ms barge-in on hold_and_track & hold_key."""
+    websockets = pytest.importorskip("websockets")
     seat = _BargeInInstrumentedSeat()
     actor = FastActor(seat)
     motor = LiveMotorController(actor)

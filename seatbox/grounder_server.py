@@ -272,24 +272,31 @@ def resolve_grounder_paths(*, model_tier: str = "2b", profile: str = "") -> dict
     llama_bin = os.environ.get("SEATBOX_LLAMA_SERVER") or (
         DEFAULT_LLAMA_BIN if Path(DEFAULT_LLAMA_BIN).is_file() else (shutil.which("llama-server") or "")
     )
+    models_root = _default_models_dir()
     prof_name = str(profile or os.environ.get("SEATBOX_GROUNDER_PROFILE") or "").strip().lower()
     if prof_name in GROUNDER_PROFILES:
         spec = GROUNDER_PROFILES[prof_name]
         model_default = Path(str(spec["model"]))
         mmproj_default = Path(str(spec["mmproj"]))
-        # Also detect packs installed into $MODELS_DIR/<profile>/ by model_manager.py.
-        sub_model = _default_models_dir() / prof_name / model_default.name
-        sub_mmproj = _default_models_dir() / prof_name / mmproj_default.name
-        if not model_default.is_file() and sub_model.is_file():
-            model_default = sub_model
-        if not mmproj_default.is_file() and sub_mmproj.is_file():
-            mmproj_default = sub_mmproj
+        # Honor dynamic SEATBOX_MODELS_DIR (flat or <profile>/ layout from model_manager.py).
+        for cand in (models_root / model_default.name, models_root / prof_name / model_default.name):
+            if cand.is_file():
+                model_default = cand
+                break
+        for cand in (models_root / mmproj_default.name, models_root / prof_name / mmproj_default.name):
+            if cand.is_file():
+                mmproj_default = cand
+                break
         model = os.environ.get("SEATBOX_GROUNDER_MODEL_PATH") or str(model_default)
         mmproj = os.environ.get("SEATBOX_GROUNDER_MMPROJ_PATH") or str(mmproj_default)
         return {"llama_bin": llama_bin, "model": model, "mmproj": mmproj, "tier": prof_name, "alias": str(spec["alias"])}
     tier = str(model_tier or os.environ.get("SEATBOX_GROUNDER_TIER", "2b")).strip().lower()
-    default_model = DEFAULT_4B_MODEL_PATH if tier == "4b" else DEFAULT_MODEL_PATH
-    default_mmproj = DEFAULT_4B_MMPROJ_PATH if tier == "4b" else DEFAULT_MMPROJ_PATH
+    base_model = Path(DEFAULT_4B_MODEL_PATH if tier == "4b" else DEFAULT_MODEL_PATH)
+    base_mmproj = Path(DEFAULT_4B_MMPROJ_PATH if tier == "4b" else DEFAULT_MMPROJ_PATH)
+    dyn_model = models_root / base_model.name
+    dyn_mmproj = models_root / base_mmproj.name
+    default_model = str(dyn_model) if dyn_model.is_file() else str(base_model)
+    default_mmproj = str(dyn_mmproj) if dyn_mmproj.is_file() else str(base_mmproj)
     model = os.environ.get("SEATBOX_GROUNDER_MODEL_PATH") or default_model
     mmproj = os.environ.get("SEATBOX_GROUNDER_MMPROJ_PATH") or default_mmproj
     alias = "qwen3-vl:4b-instruct" if tier == "4b" else DEFAULT_ALIAS
@@ -300,11 +307,12 @@ def ensure_grounder_running(
     *,
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
-    image_max_tokens: int = 512,
+    image_max_tokens: int | None = None,
     ctx_size: int = 4096,
     parallel: int = 2,
     wait_timeout_s: float = 20.0,
     model_tier: str = "2b",
+    profile: str = "",
     idle_ttl_s: float = DEFAULT_IDLE_TTL_S,
 ) -> dict[str, Any]:
     """Start local Vulkan llama-server on :11480 if not already healthy, with idle VRAM auto-release."""
@@ -316,7 +324,11 @@ def ensure_grounder_running(
             start_idle_watchdog(port=port, idle_ttl_s=idle_ttl_s)
         return {"ok": True, "already_running": True, "url": base, "idle_ttl_s": idle_ttl_s}
 
-    paths = resolve_grounder_paths(model_tier=model_tier)
+    prof_req = str(profile or "").strip().lower()
+    if prof_req and prof_req not in GROUNDER_PROFILES:
+        return {"ok": False, "error": f"unknown_profile:{profile}"}
+
+    paths = resolve_grounder_paths(model_tier=model_tier, profile=prof_req)
     for key in ("llama_bin", "model", "mmproj"):
         if not paths[key] or not Path(paths[key]).is_file():
             return {"ok": False, "error": f"missing_{key}:{paths[key]}"}
@@ -325,7 +337,12 @@ def ensure_grounder_running(
     pid_file.parent.mkdir(parents=True, exist_ok=True)
     log_path = pid_file.parent / f"seatbox-grounder-{port}.log"
     eff_parallel = max(1, int(parallel))
-    alias = "qwen3-vl:4b-instruct" if paths["tier"] == "4b" else DEFAULT_ALIAS
+    alias = paths.get("alias") or ("qwen3-vl:4b-instruct" if paths["tier"] == "4b" else DEFAULT_ALIAS)
+    if image_max_tokens is None:
+        prof_spec = GROUNDER_PROFILES.get(str(paths["tier"]).strip().lower())
+        eff_image_max_tokens = int(prof_spec.get("image_max_tokens") or 512) if prof_spec else 512
+    else:
+        eff_image_max_tokens = int(image_max_tokens)
     cmd = [
         paths["llama_bin"],
         "--model", paths["model"],
@@ -338,7 +355,7 @@ def ensure_grounder_running(
         "--ctx-size", str(ctx_size),
         "--parallel", str(eff_parallel),
         "--flash-attn", "on",
-        "--image-max-tokens", str(image_max_tokens),
+        "--image-max-tokens", str(eff_image_max_tokens),
     ]
     with log_path.open("ab") as log_f:
         proc = subprocess.Popen(
@@ -365,6 +382,7 @@ def ensure_grounder_running(
                 "pid": proc.pid,
                 "url": base,
                 "tier": paths["tier"],
+                "alias": alias,
                 "idle_ttl_s": idle_ttl_s,
                 "log": str(log_path),
             }
