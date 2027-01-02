@@ -25,10 +25,10 @@ _SENSITIVE_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{20,}\b"), "AIzaREDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "gh-REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b"), "gh-REDACTED"),
-    (re.compile(r"(?<![A-Za-z0-9])glpat-[A-Za-z0-9_\-]{20,}\b"), "glpat-REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])glpat-[A-Za-z0-9._\-]{20,}\b"), "glpat-REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9\-]{16,}\b"), "xox-REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "AKIAREDACTED"),
-    (re.compile(r"\b(AWS_SECRET_ACCESS_KEY\s*[=:]\s*)[A-Za-z0-9/+=]{20,}"), r"\1REDACTED"),
+    (re.compile(r"""(?i)\b(AWS_SECRET_ACCESS_KEY['"]?\s*[=:]\s*['"]?)[A-Za-z0-9/+=_\-]{20,}"""), r"\1REDACTED"),
 )
 
 

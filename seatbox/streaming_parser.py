@@ -246,7 +246,12 @@ class StepsFirstActionParser:
     @classmethod
     def is_eligible_early_dispatch(cls, step: dict[str, Any]) -> bool:
         """Allow early dispatch ONLY for independently complete, low-risk, non-destructive steps."""
-        from .safety_guard import DESTRUCTIVE_VERBS_RE, _detect_destructive_shell
+        from .safety_guard import (
+            DESTRUCTIVE_VERBS_RE,
+            _detect_destructive_shell,
+            _space_zero_width,
+            strip_zero_width,
+        )
 
         kind = str(step.get("kind") or step.get("action") or step.get("type") or "").strip().lower()
         if kind not in cls._LOW_RISK_KINDS:
@@ -257,9 +262,13 @@ class StepsFirstActionParser:
             str(step.get(k) or "")
             for k in ("target", "text", "label", "name", "keys")
         )
-        return not (
-            label_blob
-            and (DESTRUCTIVE_VERBS_RE.search(label_blob) or _detect_destructive_shell(label_blob))
+        if not label_blob:
+            return True
+        stripped = strip_zero_width(label_blob)
+        candidates = (stripped,) if _space_zero_width(label_blob) == stripped else (stripped, _space_zero_width(label_blob))
+        return not any(
+            DESTRUCTIVE_VERBS_RE.search(c) or _detect_destructive_shell(c)
+            for c in candidates
         )
 
     def feed_envelopes(self, chunk: str) -> list[dict[str, Any]]:
