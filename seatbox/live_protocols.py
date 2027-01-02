@@ -211,7 +211,7 @@ def _resample_pcm16_mono(pcm16_bytes: bytes, src_rate: int, dst_rate: int = 2400
     if np is not None:
         samples = np.frombuffer(pcm_view, dtype="<i2").astype(np.float32)
         if in_n == 1:
-            out = np.full(out_n, samples[0], dtype=np.float32)
+            out: np.ndarray = np.full(out_n, samples[0], dtype=np.float32)
         else:
             x_old = np.arange(in_n, dtype=np.float32)
             x_new = np.arange(out_n, dtype=np.float32) * (float(in_n) / float(out_n))

@@ -49,11 +49,11 @@ def _sliding_sums_2d(arr: np.ndarray, th: int, tw: int) -> tuple[np.ndarray, np.
 
     sum_dtype = np.int32 if max(h, w * th) * 255 < 2_000_000_000 else np.int64
     img_s = arr.astype(sum_dtype, copy=False)
-    cs_v = np.empty((h + 1, w), dtype=sum_dtype)
+    cs_v: np.ndarray = np.empty((h + 1, w), dtype=sum_dtype)
     cs_v[0] = 0
     np.cumsum(img_s, axis=0, out=cs_v[1:])
     v_sum = cs_v[th:] - cs_v[:-th]
-    cs_h = np.empty((oh, w + 1), dtype=sum_dtype)
+    cs_h: np.ndarray = np.empty((oh, w + 1), dtype=sum_dtype)
     cs_h[:, 0] = 0
     np.cumsum(v_sum, axis=1, out=cs_h[:, 1:])
     win_sum = cs_h[:, tw:] - cs_h[:, :-tw]
@@ -61,11 +61,11 @@ def _sliding_sums_2d(arr: np.ndarray, th: int, tw: int) -> tuple[np.ndarray, np.
     sq_dtype = np.int32 if max(h, w * th) * 65025 < 2_000_000_000 else np.int64
     img_sq: np.ndarray = arr.astype(sq_dtype, copy=False)
     img_sq = np.square(img_sq)
-    csq_v = np.empty((h + 1, w), dtype=sq_dtype)
+    csq_v: np.ndarray = np.empty((h + 1, w), dtype=sq_dtype)
     csq_v[0] = 0
     np.cumsum(img_sq, axis=0, out=csq_v[1:])
     v_sq = csq_v[th:] - csq_v[:-th]
-    csq_h = np.empty((oh, w + 1), dtype=sq_dtype)
+    csq_h: np.ndarray = np.empty((oh, w + 1), dtype=sq_dtype)
     csq_h[:, 0] = 0
     np.cumsum(v_sq, axis=1, out=csq_h[:, 1:])
     win_sq = csq_h[:, tw:] - csq_h[:, :-tw]
