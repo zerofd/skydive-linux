@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from collections import deque as _deque
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,40 @@ from .timing import monotonic_ms
 if TYPE_CHECKING:
     from ._fast_actor_ops import _RunContext
     from .fast_actor import FastActor
+
+_log = logging.getLogger(__name__)
+
+_TRACK_CAPTURE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    SyntaxError,
+    AttributeError,
+    IndexError,
+)
+_TRACKER_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    SyntaxError,
+)
+try:
+    from PIL import Image as _PILImage
+except ImportError:
+    pass
+else:
+    _TRACK_CAPTURE_ERRORS = (*_TRACK_CAPTURE_ERRORS, _PILImage.DecompressionBombError)
+    _TRACKER_ERRORS = (*_TRACKER_ERRORS, _PILImage.DecompressionBombError)
+try:
+    import cv2 as _cv2
+except ImportError:
+    pass
+else:
+    _TRACK_CAPTURE_ERRORS = (*_TRACK_CAPTURE_ERRORS, _cv2.error)
+    _TRACKER_ERRORS = (*_TRACKER_ERRORS, _cv2.error)
 
 
 async def run_watch_and_track(
@@ -76,7 +111,8 @@ async def run_watch_and_track(
                         b_c = sub[:, :, 2].astype(_np.uint16)
                         return ((77 * r_c + 150 * g_c + 29 * b_c + 128) >> 8).astype(_np.uint8)
                     raw_ok = False
-                except Exception:
+                except _TRACK_CAPTURE_ERRORS as exc:
+                    _log.debug("capture_raw failed in run_watch_and_track._grab_half_gray: %s", exc)
                     raw_ok = False
             if eff_region is not None:
                 rx, ry, rw, rh = eff_region
@@ -92,7 +128,8 @@ async def run_watch_and_track(
                     break
                 try:
                     gray = await _grab_half_gray()
-                except Exception:
+                except _TRACK_CAPTURE_ERRORS as exc:
+                    _log.debug("frame capture failed in run_watch_and_track burst wait: %s", exc)
                     break
                 gh, gw = gray.shape[:2]
                 wx0 = max(0, min(gw - 2, int(round(wb[0] * (gw - 1) / 1000.0))))
@@ -135,7 +172,8 @@ async def run_watch_and_track(
                 try:
                     gray = await _grab_half_gray()
                     pt_now, _tmv, gmv = mot.update_gray(gray)
-                except Exception:
+                except _TRACK_CAPTURE_ERRORS as exc:
+                    _log.debug("tracking update failed in run_watch_and_track live loop: %s", exc)
                     break
                 live_frames += 1
                 now_ms = monotonic_ms()
@@ -267,7 +305,8 @@ async def run_track_object(
         settle_ms = max(150.0, float(step.settle_ms if step.settle_ms is not None else 650.0))
         try:
             tracker = LocalMotionTracker(j0, start_pt[0], start_pt[1])
-        except Exception:
+        except _TRACKER_ERRORS as exc:
+            _log.debug("LocalMotionTracker init failed in run_track_object: %s", exc)
             tracker = None
         if tracker is not None:
             while (monotonic_ms() - t_track0) < max_ms:
@@ -281,7 +320,8 @@ async def run_track_object(
                 frames_tracked += 1
                 try:
                     new_pt, moved_px, _sc = tracker.update(fi.jpeg_bytes)
-                except Exception:
+                except _TRACKER_ERRORS as exc:
+                    _log.debug("LocalMotionTracker.update failed in run_track_object: %s", exc)
                     break
                 cur_pt = new_pt
                 total_disp = abs(cur_pt[0] - start_pt[0]) + abs(cur_pt[1] - start_pt[1])

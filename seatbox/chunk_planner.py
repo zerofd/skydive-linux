@@ -594,11 +594,7 @@ class ChunkPlanner:
             last_feedback=last_feedback, reflection_hint=reflection_hint,
             detect_cli_planner_fn=detect_cli_planner,
             prune_prefix_messages_fn=prune_prefix_messages,
-            turn1_checklist=(
-                __import__("seatbox.prompt_profiles_arena", fromlist=["TURN1_STRATEGY_CHECKLIST"]).TURN1_STRATEGY_CHECKLIST
-                if self.prompt_profile == "realtime-bench"
-                else ""
-            ),
+            turn1_checklist="",
         )
 
     async def execute(

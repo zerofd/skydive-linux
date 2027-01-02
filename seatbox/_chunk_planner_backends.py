@@ -26,6 +26,7 @@ from .planner_transport import ThinkingStallError, ThinkingStallGuard
 from .pointing import normalize_pointing_url
 from .retry_utils import (
     clamp_rate_limit_cooldown,
+    clamp_transient_cooldown,
     compute_rate_limit_wait,
     jittered_backoff as _jittered_backoff,
     parse_retry_after as _parse_retry_after,
@@ -529,6 +530,8 @@ async def plan_chunk_with_llm(
                     parsed_ra = _parse_retry_after(resp.headers.get("retry-after"))
                     if resp.status_code == 429:
                         planner._model_cooldowns[payload["model"]] = time.monotonic() + clamp_rate_limit_cooldown(parsed_ra)
+                    elif resp.status_code in (502, 503, 504):
+                        planner._model_cooldowns[payload["model"]] = time.monotonic() + clamp_transient_cooldown(parsed_ra)
                     if model_idx + 1 < len(ordered_models):
                         model_idx += 1
                         next_model = ordered_models[model_idx]

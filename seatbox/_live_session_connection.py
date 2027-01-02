@@ -25,6 +25,22 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
+_WS_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+)
+try:
+    from websockets.exceptions import WebSocketException as _WebSocketException
+except ImportError:
+    pass
+else:
+    _WS_ERRORS = (_WebSocketException, *_WS_ERRORS)
+_READER_ERRORS: tuple[type[Exception], ...] = (*_WS_ERRORS, KeyError, IndexError)
+_FRAME_ERRORS: tuple[type[Exception], ...] = (*_WS_ERRORS, SyntaxError)
+
 try:
     import numpy as np
 except ImportError:
@@ -34,6 +50,8 @@ try:
     from PIL import Image
 except ImportError:
     Image = None  # type: ignore[assignment]
+else:
+    _FRAME_ERRORS = (*_FRAME_ERRORS, Image.DecompressionBombError)
 
 
 async def run_live_connection(
@@ -75,7 +93,7 @@ async def run_live_connection(
             await session._send_json(ws, msg)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:
+    except _WS_ERRORS as exc:
         return session._handle_close_exception(exc)
 
     async def _tool_worker() -> None:
@@ -148,7 +166,7 @@ async def run_live_connection(
                         _log.warning("Live protocol transient error: %s", session._scrub(ev.message))
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except _READER_ERRORS as exc:
             close_exc_holder.append(exc)
             conn_stop.set()
         else:
@@ -225,7 +243,7 @@ async def run_live_connection(
         except asyncio.CancelledError:
             await _stop_early_tasks()
             raise
-        except Exception as exc:
+        except _FRAME_ERRORS as exc:
             if session._done:
                 await _stop_early_tasks()
                 return ("done", None, 1000, False)
@@ -248,7 +266,7 @@ async def run_live_connection(
     except asyncio.CancelledError:
         await _stop_early_tasks()
         raise
-    except Exception as exc:
+    except _WS_ERRORS as exc:
         await _stop_early_tasks()
         if session._done:
             return ("done", None, 1000, False)
@@ -288,7 +306,7 @@ async def run_live_connection(
                 )
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except _FRAME_ERRORS as exc:
                 _log.warning("Live video capture error: %s", session._scrub(str(exc)))
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(conn_stop.wait(), timeout=poll_iv)
@@ -350,7 +368,7 @@ async def run_live_connection(
                     first_frame = False
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except _WS_ERRORS as exc:
                     close_exc_holder.append(exc)
                     conn_stop.set()
                     return
@@ -395,7 +413,7 @@ async def run_live_connection(
                     await session._send_json(ws, grid_nudge)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except _WS_ERRORS as exc:
                     close_exc_holder.append(exc)
                     conn_stop.set()
                     return
@@ -437,7 +455,7 @@ async def run_live_connection(
                     await session._send_json(ws, nudge)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except _WS_ERRORS as exc:
                     close_exc_holder.append(exc)
                     conn_stop.set()
                     return
@@ -468,7 +486,7 @@ async def run_live_connection(
                 session._audio_chunks_sent += 1
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except _WS_ERRORS as exc:
                 close_exc_holder.append(exc)
                 conn_stop.set()
                 return

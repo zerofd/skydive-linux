@@ -544,7 +544,8 @@ def _strip_approval_tokens(obj: Any) -> Any:
         for k, v in obj.items():
             if k == "approval_token":
                 continue
-            out[k] = _strip_approval_tokens(v)
+            clean_k = _EMBEDDED_APPROVAL_TOKEN_RE.sub("[REDACTED_APPROVAL_TOKEN]", k) if isinstance(k, str) else k
+            out[clean_k] = _strip_approval_tokens(v)
         if had_token:
             out["token_redacted"] = True
         if is_review:

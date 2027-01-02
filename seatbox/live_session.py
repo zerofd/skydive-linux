@@ -13,6 +13,8 @@ import contextlib
 import json
 import logging
 import os
+import sqlite3
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -75,6 +77,60 @@ from .live_classifiers import (
 )
 
 _log = logging.getLogger(__name__)
+
+_WS_CONNECT_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    ImportError,
+)
+try:
+    from websockets.exceptions import WebSocketException as _WebSocketException
+except ImportError:
+    pass
+else:
+    _WS_CONNECT_ERRORS = (_WebSocketException, *_WS_CONNECT_ERRORS)
+
+_HTTP_CLOSE_ERRORS: tuple[type[Exception], ...] = ()
+try:
+    import httpx as _httpx
+except ImportError:
+    pass
+else:
+    _HTTP_CLOSE_ERRORS = (_httpx.HTTPError,)
+
+_CLOSE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+)
+_CLASSIFIER_CLOSE_ERRORS: tuple[type[Exception], ...] = (
+    *_WS_CONNECT_ERRORS,
+    *_HTTP_CLOSE_ERRORS,
+)
+_CLIENT_START_ERRORS: tuple[type[Exception], ...] = (
+    *_CLOSE_ERRORS,
+    AttributeError,
+    subprocess.SubprocessError,
+)
+_SPLASH_OCR_ERRORS: tuple[type[Exception], ...] = (
+    *_CLOSE_ERRORS,
+    ImportError,
+    SyntaxError,
+    IndexError,
+    subprocess.SubprocessError,
+)
+_STORE_ERRORS: tuple[type[Exception], ...] = (
+    sqlite3.Error,
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+)
 
 
 try:
@@ -363,9 +419,8 @@ class LiveOmniSession:
                         raw = bytes(getattr(frame, "jpeg_bytes", b"") or b"")
                         if raw:
                             probe_jpeg = self.actor._apply_privacy_mask(raw, eff_region)
-                    except Exception as exc:
-                        _log.debug("ignored fallback error in live_session:%d: %s", 340, exc)
-                        pass
+                    except _SPLASH_OCR_ERRORS as exc:
+                        _log.debug("ignored fallback error in LiveOmniSession._splash_start_visible: %s", exc)
             from .fast_ocr import get_fast_ocr as _get_ocr
 
             ocr_inst = getattr(self.actor, "_fast_ocr", None) or _get_ocr()
@@ -373,8 +428,8 @@ class LiveOmniSession:
                 return False
             hit = ocr_inst.locate_targets(probe_jpeg, ["Start"])[0]
             return bool(hit is not None and hit.status == "found" and hit.point is not None and hit.point[1] >= 550)
-        except Exception as exc:
-            _log.debug("ignored fallback error in live_session:%d: %s", 349, exc)
+        except _SPLASH_OCR_ERRORS as exc:
+            _log.debug("ignored fallback error in LiveOmniSession._splash_start_visible: %s", exc)
             return False
 
     def abort(self) -> None:
@@ -385,8 +440,10 @@ class LiveOmniSession:
         """Close resources owned by this session (closes internally created motor controller)."""
         self._closed = True
         if self._owns_motor:
-            with contextlib.suppress(Exception):
+            try:
                 await self.motor.close("session_close")
+            except _CLOSE_ERRORS as exc:
+                _log.debug("motor.close failed in LiveOmniSession.close: %s", exc)
 
     def _motor_finished(self, job_id: str, result: ActorRunResult | None) -> None:
         self._latest_motor_receipt = (
@@ -742,7 +799,7 @@ class LiveOmniSession:
                         if late_ws is not None:
                             await _close_ws_bounded(late_ws, timeout=0.5)
                     raise
-                except Exception as exc:
+                except _WS_CONNECT_ERRORS as exc:
                     http_status = _extract_http_status(exc)
                     if http_status in (401, 403):
                         stop_reason = "auth_error"
@@ -828,8 +885,10 @@ class LiveOmniSession:
                     self._active_ws = None
                     # Always interrupt & release active motor holds BEFORE waiting on WS close
                     if outcome != "done":
-                        with contextlib.suppress(Exception):
+                        try:
                             await self.motor.interrupt(f"live_{outcome}")
+                        except _CLOSE_ERRORS as exc:
+                            _log.debug("motor.interrupt failed in LiveOmniSession.run: %s", exc)
                     await _close_ws_bounded(ws, timeout=1.0)
 
                 if outcome == "done":
@@ -869,25 +928,33 @@ class LiveOmniSession:
             if pcm_cb is not None and self.audio_transcriber is not None:
                 unsub = getattr(self.audio_transcriber, "unsubscribe_pcm", None)
                 if callable(unsub):
-                    with contextlib.suppress(Exception):
+                    try:
                         unsub(pcm_cb)
-            with contextlib.suppress(Exception):
+                    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                        _log.debug("unsubscribe_pcm failed in LiveOmniSession.run: %s", exc)
+            try:
                 await self.motor.interrupt("session_finally")
+            except _CLOSE_ERRORS as exc:
+                _log.debug("motor.interrupt failed in LiveOmniSession.run finally: %s", exc)
             if not self._closed and not self.motor.active_state().get("closed"):
-                with contextlib.suppress(Exception):
+                try:
                     await _ensure_client_ready(getattr(self.actor, "client", None))
+                except _CLIENT_START_ERRORS as exc:
+                    _log.debug("_ensure_client_ready failed in LiveOmniSession.run finally: %s", exc)
             if self._active_ws is not None:
                 await _close_ws_bounded(self._active_ws, timeout=1.0)
                 self._active_ws = None
             if self._cue_classifier is not None:
-                with contextlib.suppress(Exception):
+                try:
                     await self._cue_classifier.close()
+                except _CLASSIFIER_CLOSE_ERRORS as exc:
+                    _log.debug("cue_classifier.close failed in LiveOmniSession.run finally: %s", exc)
             self.actor._active_goal = prev_goal
 
         elapsed_s = round(max(0.0, monotonic_s() - t_start), 4)
         ok = self._done and stop_reason == "done"
         if self.session_store is not None and self.session_id:
-            with contextlib.suppress(Exception):
+            try:
                 self.session_store.append_turn(
                     self.session_id,
                     role="assistant",
@@ -898,6 +965,8 @@ class LiveOmniSession:
                     receipt_status="ok" if ok else stop_reason,
                     verified=bool(ok),
                 )
+            except _STORE_ERRORS as exc:
+                _log.debug("session_store.append_turn failed in LiveOmniSession.run: %s", exc)
         self._trace(
             "live_done",
             ok=ok,

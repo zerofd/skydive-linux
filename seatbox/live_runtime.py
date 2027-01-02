@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import inspect
 import logging
+import subprocess
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +18,23 @@ from .timing import monotonic_ms
 __all__ = ["InterruptReceipt", "LiveMotorController"]
 
 _log = logging.getLogger(__name__)
+_RELEASE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    AttributeError,
+)
+_CLIENT_START_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    subprocess.SubprocessError,
+)
 
 _CLIENT_START_LOCKS: weakref.WeakKeyDictionary[Any, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = (
     weakref.WeakKeyDictionary()
@@ -209,7 +227,7 @@ class LiveMotorController:
             res = release_fn()
             if inspect.isawaitable(res):
                 res = await asyncio.wait_for(res, timeout=self._release_timeout_s)
-        except Exception as exc:
+        except _RELEASE_ERRORS as exc:
             _log.warning("LiveMotorController release_all() safety barrier failed: %s", exc)
             return False
         if res is False or (isinstance(res, dict) and res.get("ok") is False):
@@ -431,7 +449,8 @@ class LiveMotorController:
                 try:
                     abort_fn()
                     abort_called = True
-                except Exception:
+                except Exception as exc:
+                    _log.debug("actor.abort() failed in LiveMotorController._cancel_and_release_locked: %s", exc)
                     abort_called = False
 
         t_wait_start = monotonic_ms()
@@ -562,7 +581,7 @@ class LiveMotorController:
             if not self._closed:
                 try:
                     await self._ensure_client_ready_locked()
-                except Exception as exc:
+                except _CLIENT_START_ERRORS as exc:
                     _log.warning("LiveMotorController client recovery after interrupt failed: %s", exc)
             return receipt
 

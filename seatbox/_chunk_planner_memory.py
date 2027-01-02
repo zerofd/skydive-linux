@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,22 @@ if TYPE_CHECKING:
     from .chunk_planner import ChunkPlanner
 
 _log = logging.getLogger(__name__)
+_APP_MEMORY_ERRORS: tuple[type[Exception], ...] = (
+    sqlite3.Error,
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+)
+_SPEECH_SOURCE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    AttributeError,
+)
 
 
 def apply_memory_updates(
@@ -129,8 +146,8 @@ def recent_speech_onsets(planner: ChunkPlanner) -> list[tuple[float, float, str]
         return []
     try:
         events = [e for e in src.speech_since(0) if not getattr(e, "partial", False)]
-    except Exception as exc:
-        _log.debug("ignored fallback error in chunk_planner:%d: %s", 486, exc)
+    except _SPEECH_SOURCE_ERRORS as exc:
+        _log.debug("speech_since failed in recent_speech_onsets: %s", exc)
         return []
     if not events:
         return []
@@ -187,7 +204,7 @@ async def collect_context_digest(
         txt = str(res or "").strip()
         return txt[:1800]
     except Exception as exc:
-        _log.debug("ignored fallback error in chunk_planner:%d: %s", 648, exc)
+        _log.debug("context_digest_fn failed in collect_context_digest: %s", exc)
         return ""
 
 
@@ -203,7 +220,7 @@ async def collect_audio_context(planner: ChunkPlanner) -> str:
         txt = str(res or "").strip()
         return txt[:1200]
     except Exception as exc:
-        _log.debug("ignored fallback error in chunk_planner:%d: %s", 662, exc)
+        _log.debug("audio_context_fn failed in collect_audio_context: %s", exc)
         return ""
 
 
@@ -232,6 +249,6 @@ def render_app_memory_block(planner: ChunkPlanner, goal: str, *, digest: str = "
             )
             or ""
         )
-    except Exception as exc:
-        _log.debug("ignored fallback error in chunk_planner:%d: %s", 679, exc)
+    except _APP_MEMORY_ERRORS as exc:
+        _log.debug("render_memory_block failed in render_app_memory_block: %s", exc)
         return ""

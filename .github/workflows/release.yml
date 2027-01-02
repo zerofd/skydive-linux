@@ -98,7 +98,7 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build --outdir dist-release
           WHEEL=$(ls dist-release/seatbox-*.whl | head -n 1)
-          python -c "import zipfile, sys; names=zipfile.ZipFile(sys.argv[1]).namelist(); assert 'seatbox/locales/commands.json' in names, names; assert 'seatbox/prompt_profiles_arena.py' in names, names; assert not any(n.startswith(('tests/','native/','packaging/')) for n in names), names" "$WHEEL"
+          python -c "import zipfile, sys; names=zipfile.ZipFile(sys.argv[1]).namelist(); assert 'seatbox/locales/commands.json' in names, names; assert 'seatbox/prompt_profiles_arena.py' in names, names; assert not any(n.startswith(('tests/','native/','packaging/','skydive/')) for n in names), names" "$WHEEL"
 
           mkdir -p dist-release/native-bundle
           cp native/seatbox_wl native/seatbox_overlay LICENSE THIRD_PARTY_NOTICES.md dist-release/native-bundle/

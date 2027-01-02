@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,47 @@ from .takeover import PhysicalTakeoverGuard, TakeoverEvent as TakeoverEvent
 from .timing import monotonic_ms
 
 _log = logging.getLogger(__name__)
+_GROUNDER_START_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    TimeoutError,
+    subprocess.SubprocessError,
+    httpx.HTTPError,
+)
+_HYPR_QUERY_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    RuntimeError,
+)
+_CAPTURE_DIFF_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    AttributeError,
+)
+_OCR_PROBE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    SyntaxError,
+    ImportError,
+    subprocess.SubprocessError,
+)
+try:
+    from PIL import Image as _PILImage
+except ImportError:
+    pass
+else:
+    _OCR_PROBE_ERRORS = (*_OCR_PROBE_ERRORS, _PILImage.DecompressionBombError)
 _GENERIC_CONFIRM_LABELS: frozenset[str] = frozenset({
     "ok",
     "okay",
@@ -165,13 +207,15 @@ class FastActor:
         if not self.auto_start_grounder or self._http_client is not None or self._grounder_boot_attempted:
             return
         self._grounder_boot_attempted = True
-        with contextlib.suppress(Exception):
+        try:
             await asyncio.to_thread(
                 ensure_grounder_running,
                 host=host,
                 port=port,
                 idle_ttl_s=self.grounder_idle_ttl_s,
             )
+        except _GROUNDER_START_ERRORS as exc:
+            _log.debug("ensure_grounder_running failed in FastActor._ensure_local_grounder_if_needed: %s", exc)
 
     def abort(self) -> None:
         """Immediately abort the running micro-plan."""
@@ -213,8 +257,8 @@ class FastActor:
             mons = hypr.monitors()
             if len(mons) > 1:
                 return hypr.active_monitor_region()
-        except Exception as exc:
-            _log.debug("ignored fallback error in fast_actor:%d: %s", 185, exc)
+        except _HYPR_QUERY_ERRORS as exc:
+            _log.debug("ignored fallback error in FastActor._resolve_effective_region: %s", exc)
             return None
         return None
 
@@ -256,9 +300,10 @@ class FastActor:
                         active_workspace_ids=active_ws or None,
                     )
                 )
-            except Exception as exc:
+            except _HYPR_QUERY_ERRORS as exc:
                 if fail_on_error:
                     raise PrivacyRedactionError(f"hypr_privacy_scan_failed:{type(exc).__name__}") from exc
+                _log.debug("hypr privacy scan failed in FastActor._apply_privacy_mask: %s", exc)
                 return jpeg_bytes
 
         if callable(self.protected_rects_fn):
@@ -268,6 +313,7 @@ class FastActor:
                 if extra_rects:
                     rects.extend(extra_rects)
             except Exception as exc:
+                _log.debug("protected_rects_fn failed in FastActor._apply_privacy_mask: %s", exc)
                 if fail_on_error:
                     raise PrivacyRedactionError(f"protected_rects_scan_failed:{type(exc).__name__}") from exc
 
@@ -295,7 +341,8 @@ class FastActor:
         try:
             win = hypr.active_window() or {}
             return str(win.get("class") or win.get("initialClass") or "").strip()
-        except Exception:
+        except _HYPR_QUERY_ERRORS as exc:
+            _log.debug("active_window query failed in FastActor._active_app_id: %s", exc)
             return ""
 
     def _review_prompt_for(self, verdict: SafetyVerdict | None) -> dict[str, Any] | None:
@@ -409,7 +456,7 @@ class FastActor:
             elif not changed:
                 info["post_action_warning"] = "no_visual_change_detected"
             return info
-        except Exception as exc:
+        except _CAPTURE_DIFF_ERRORS as exc:
             return {
                 "effect_verified": False,
                 "verification_status": "unknown",
@@ -694,8 +741,8 @@ class FastActor:
                     crop.save(buf, format="JPEG", quality=85)
                     snippet = ocr_inst.extract_text(buf.getvalue())
                     return _is_protected_text(snippet, header=res.point[1] <= 95.0)
-            except Exception as exc:
-                _log.debug("ignored fallback error in fast_actor:%d: %s", 636, exc)
+            except _OCR_PROBE_ERRORS as exc:
+                _log.debug("ignored fallback error in FastActor._check_chrome_guard: %s", exc)
                 return ""
         return ""
 
@@ -744,7 +791,7 @@ class FastActor:
                             ocr_snippet = ocr_txt[:500]
                             if is_coord_or_blank:
                                 inspect_label = ocr_snippet
-            except Exception as exc:
+            except _OCR_PROBE_ERRORS as exc:
                 self._ocr_fallback_errors += 1
                 _log.warning(
                     "coordinate safety OCR fallback failed (count=%d): %s",

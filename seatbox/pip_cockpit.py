@@ -782,6 +782,8 @@ def run_pip_cockpit(
                     fut = asyncio.run_coroutine_threadsafe(_submit_voice(), loop)
 
                     def _on_voice_done(f: Any) -> None:
+                        if f.cancelled():
+                            return
                         exc = f.exception()
                         if exc is not None:
                             ctrl.record_trace("voice", f"submit failed: {exc}", seat_id=seat.seat_id if seat else "")
