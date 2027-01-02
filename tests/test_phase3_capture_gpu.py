@@ -408,6 +408,16 @@ def test_launch_chromium_wires_gpu_flags_and_respects_disable_gpu(tmp_path: Path
         assert "--use-angle=gl-egl" not in launched_argvs[-1]
         assert "--enable-gpu-rasterization" not in launched_argvs[-1]
 
+        # 4. WLR_RENDERER=pixman falls back to SwiftShader even when drm_render_node is set
+        #    (gl-egl loses 2D canvas context after initial draw under pixman).
+        monkeypatch.delenv("SEATBOX_CHROMIUM_NO_SANDBOX", raising=False)
+        pix_seat = _make_seat("/dev/dri/renderD128")
+        pix_seat.env["WLR_RENDERER"] = "pixman"
+        r_pix = launcher.launch_chromium(pix_seat, profile_dir=tmp_path / "p4")
+        assert r_pix["ok"] is True
+        assert "--use-angle=swiftshader" in launched_argvs[-1]
+        assert "--use-angle=gl-egl" not in launched_argvs[-1]
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio

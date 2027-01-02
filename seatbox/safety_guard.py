@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u115f\u1160\u2800\u3164\ufe0f\uffa0\x00]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u115f\u1160\u2800\u3164\ufe00-\ufe0f\uffa0\x00]")
 _UNTRUSTED_TAG_RE = re.compile(r"<\s*(/?)\s*(untrusted_screen_text)\b([^>]*)(>?)", re.IGNORECASE)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
@@ -63,16 +63,17 @@ def wrap_untrusted_screen_text(text: str, *, label: str = "") -> str:
 
 
 # Irreversible / external-effect UI verbs across English + major non-English UI locales (OpenSky #957).
+# Keep all alternatives strictly non-overlapping / linear-time; wrapped pipe-to-shell, rm, and chmod
+# combinations are parsed in O(n) by _detect_destructive_shell() using _extract_shell_command().
 DESTRUCTIVE_VERBS_RE = re.compile(
     r"(?:"
     r"\b("
     r"send|post|publish|tweet|reply|submit|deploy|merge|push|force[- ]push|"
     r"delete|confirm\s+deletion|remove|empty\s+trash|move\s+to\s+trash|uninstall|overwrite\s+file|approve\s+(?:pr|pull\s+request)|"
-    r"rm\s+(?:-[a-z]*\s+|--[a-z-]+\s+)*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+(?:-[a-z]+\s+)*-f|-f\s+(?:-[a-z]+\s+)*-r|--recursive\s+(?:-[a-z-]+\s+)*(?:-f|--force)|--force\s+(?:-[a-z-]+\s+)*(?:-r|--recursive))|"
+    r"rm\s+-[a-z]*[rR][a-z]*f|rm\s+-[a-z]*f[a-z]*[rR]|"
     r"erase\s+(?:all|disk|drive|data|everything|history|device|account|volume|partition|files?)|"
     r"wipe|format|destroy|drop\s+(?:table|database|schema|index)|truncate\s+table|"
-    r"mkfs(?:\.\w+)?|dd\s+if=.*of=/dev/|chmod\s+(?:(?:-[a-z]*r[a-z]*|--recursive)\s+(?:[0-7]*777|[augo]+[+=]rwx)|(?:[0-7]*777|[augo]+[+=]rwx)\s+(?:-[a-z]*r[a-z]*|--recursive))|"
-    r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo(?:\s+(?:--?[a-zA-Z0-9-]+(?:=\S+)?|\S+))*\s+)?(?:(?:/\S+/)?env(?:\s+(?:-[a-zA-Z]+(?:\s+\S+)?|[A-Za-z_][A-Za-z0-9_]*=\S+))*\s+)?(?:/\S+/)?(?:sh|bash|zsh|python3?|perl)\b|"
+    r"mkfs(?:\.\w+)?|dd\s+if=[^\n]*of=/dev/|"
     r"shred\b|kill\s+-9\b|shutdown\b|reboot\b|"
     r"purge|reset|factory\s+reset|"
     r"deactivate|terminate|revoke|grant\s+admin|"
@@ -277,9 +278,9 @@ def _is_dangerous_hotkey(keys: str | list[str] | None) -> str:
 _SHELL_WRAPPERS = frozenset({"sudo", "env", "command", "exec", "nice", "nohup", "timeout", "stdbuf", "setsid", "time"})
 _SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
     "sudo": frozenset({
-        "-u", "--user", "-U", "--other-user", "-g", "--group", "-h", "--host",
-        "-C", "--close-from", "-p", "--prompt", "-r", "--role", "-t", "--type",
-        "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot",
+        "-a", "--auth-type", "-u", "--user", "-U", "--other-user", "-g", "--group",
+        "-h", "--host", "-C", "--close-from", "-p", "--prompt", "-r", "--role",
+        "-t", "--type", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot",
     }),
     "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
     "nice": frozenset({"-n", "--adjustment"}),
@@ -288,6 +289,13 @@ _SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
 }
 _TIMEOUT_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+_CMD_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;\n]")
+_FETCH_CMD_RE = re.compile(r"(?:^|\s|/)(?:curl|wget)(?:\s|$)", re.IGNORECASE)
+_PIPE_SHELL_TARGETS: frozenset[str] = frozenset({
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh",
+    "python", "python3", "perl", "ruby", "node",
+})
+_CHMOD_WORLD_RWX_RE = re.compile(r"^(?:[0-7]*777|[augo]+[+=]rwx)$", re.IGNORECASE)
 
 
 def _split_shell_tokens(text: str) -> list[str]:
@@ -306,6 +314,7 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
     if not tokens:
         return "", ""
     i = 0
+    expansions = 0
     while i < len(tokens):
         tok = tokens[i]
         wrapper = _norm_bin_name(tok)
@@ -318,16 +327,41 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
                 if cur == "--":
                     i += 1
                     break
+                if _ENV_ASSIGN_RE.match(cur):
+                    i += 1
+                    continue
                 if wrapper == "env" and cur in ("-S", "--split-string"):
                     i += 1
-                    if i < len(tokens):
+                    if i < len(tokens) and expansions < 8:
+                        expansions += 1
                         expanded = _split_shell_tokens(tokens[i])
                         tokens = tokens[:i] + expanded + tokens[i + 1 :]
+                        continue
                     break
                 if wrapper == "env" and cur.startswith("--split-string="):
-                    expanded = _split_shell_tokens(cur.split("=", 1)[1])
+                    if expansions < 8:
+                        expansions += 1
+                        expanded = _split_shell_tokens(cur.split("=", 1)[1])
+                        tokens = tokens[:i] + expanded + tokens[i + 1 :]
+                        continue
                     i += 1
-                    tokens = tokens[:i] + expanded + tokens[i:]
+                    break
+                if wrapper == "env" and cur.startswith("-") and not cur.startswith("--") and "S" in cur[1:]:
+                    # Handles attached `-S'bash -c id'` and combined short flags `-iS 'rm -rf /'`.
+                    s_idx = cur.index("S")
+                    inline_arg = cur[s_idx + 1 :]
+                    i += 1
+                    if inline_arg:
+                        if expansions < 8:
+                            expansions += 1
+                            expanded = _split_shell_tokens(inline_arg)
+                            tokens = tokens[:i] + expanded + tokens[i:]
+                            continue
+                    elif i < len(tokens) and expansions < 8:
+                        expansions += 1
+                        expanded = _split_shell_tokens(tokens[i])
+                        tokens = tokens[:i] + expanded + tokens[i + 1 :]
+                        continue
                     break
                 if cur.startswith("-"):
                     i += 1
@@ -344,6 +378,66 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
     if i >= len(tokens):
         return tokens[0], " ".join(tokens[1:])
     return tokens[i], " ".join(tokens[i + 1 :])
+
+
+def _detect_destructive_shell(text: str) -> str:
+    """Linear-time detector for pipe-to-shell, recursive-force rm, and recursive 777 chmod."""
+    if not text:
+        return ""
+    low = text.lower()
+    if "|" in low and ("curl" in low or "wget" in low):
+        parts = text.split("|")
+        for idx in range(len(parts) - 1):
+            lhs_segs = _CMD_SEGMENT_SPLIT_RE.split(parts[idx])
+            lhs_last = lhs_segs[-1].strip() if lhs_segs else ""
+            if not _FETCH_CMD_RE.search(lhs_last):
+                continue
+            rhs_first = _CMD_SEGMENT_SPLIT_RE.split(parts[idx + 1], maxsplit=1)[0].strip()
+            exe, _ = _extract_shell_command(rhs_first)
+            if _norm_bin_name(exe) in _PIPE_SHELL_TARGETS:
+                return f"pipe_to_{_norm_bin_name(exe)}"
+
+    if "rm" in low or "chmod" in low:
+        for pipe_part in text.split("|"):
+            for seg in _CMD_SEGMENT_SPLIT_RE.split(pipe_part):
+                seg = seg.strip()
+                if not seg:
+                    continue
+                exe, args_str = _extract_shell_command(seg)
+                cmd = _norm_bin_name(exe)
+                if cmd == "rm":
+                    has_r = False
+                    has_f = False
+                    for tok in _split_shell_tokens(args_str):
+                        if tok == "--":
+                            break
+                        if tok == "--recursive":
+                            has_r = True
+                        elif tok == "--force":
+                            has_f = True
+                        elif tok.startswith("-") and not tok.startswith("--"):
+                            if "r" in tok[1:] or "R" in tok[1:]:
+                                has_r = True
+                            if "f" in tok[1:]:
+                                has_f = True
+                    if has_r and has_f:
+                        return "rm -rf"
+                elif cmd == "chmod":
+                    has_r = False
+                    has_777 = False
+                    for tok in _split_shell_tokens(args_str):
+                        if tok == "--":
+                            break
+                        if tok == "--recursive":
+                            has_r = True
+                        elif tok.startswith("-") and not tok.startswith("--"):
+                            if "r" in tok[1:] or "R" in tok[1:]:
+                                has_r = True
+                        elif _CHMOD_WORLD_RWX_RE.match(tok):
+                            has_777 = True
+                    if has_r and has_777:
+                        return "chmod -R 777"
+    return ""
 
 
 def is_valid_confidence(value: object) -> bool:
@@ -650,6 +744,14 @@ class ActionSafetyGuard:
             if spaced != candidates[0]:
                 candidates.append(spaced)
             for text in candidates:
+                shell_term = _detect_destructive_shell(text)
+                if shell_term:
+                    return _review_or_approve(
+                        shell_term,
+                        src,
+                        clean_target or text,
+                        f"destructive_action_detected:{shell_term}",
+                    )
                 m = self.pattern.search(text)
                 if m:
                     term = (m.group(1) or m.group(2) or m.group(0)).lower()

@@ -156,7 +156,8 @@ class SeatAppLauncher:
         w = int(seat.output.get("w", 1280))
         h = int(seat.output.get("h", 720))
         env_flags = chromium_env_flags()
-        render_node = seat.drm_render_node or seat.env.get("WLR_RENDER_DRM_DEVICE")
+        wlr_renderer = seat.env.get("WLR_RENDERER", "").strip().lower()
+        render_node = None if wlr_renderer == "pixman" else (seat.drm_render_node or seat.env.get("WLR_RENDER_DRM_DEVICE"))
         gpu_flags = [] if "--disable-gpu" in env_flags else self.chromium_gpu_flags(render_node)
         argv = [
             chrome,
