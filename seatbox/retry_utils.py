@@ -98,3 +98,43 @@ def extract_rate_limit_retry_after(exc: BaseException) -> tuple[bool, float | No
     ):
         return True, parse_retry_after(retry_after_hdr)
     return False, None
+
+
+_PARAM_ERROR_HINT_RE = re.compile(
+    r"reasoning_effort|response_format|json_object|json_mode|unknown|unsupported|"
+    r"not\s+supported|unrecognized|extra\s+inputs?|invalid\s+(?:param|argument|field|request\s+property)",
+    re.IGNORECASE,
+)
+_NON_PARAM_400_RE = re.compile(
+    r"invalid\s+image|image\s+(?:url|format|decode|size|too\s+large)|context\s+length|"
+    r"maximum\s+context|too\s+many\s+tokens|token\s+limit|content\s+policy|safety|"
+    r"quota|billing|rate\s+limit|unauthorized|api\s+key",
+    re.IGNORECASE,
+)
+
+
+def strip_optional_param_on_400(
+    payload: dict[str, object],
+    cap_entry: dict[str, bool],
+    error_text: str = "",
+) -> str | None:
+    """Strip one unsupported optional LLM param (`reasoning_effort`, then `response_format`) on HTTP 400.
+
+    Returns the stripped capability key (`"reasoning_effort"` or `"json_mode"`), or `None` when
+    nothing can be stripped or the error body clearly indicates a non-parameter 400 (avoiding
+    permanent capability poisoning on unrelated image/context/billing errors).
+    """
+    if "reasoning_effort" not in payload and "response_format" not in payload:
+        return None
+    err = str(error_text or "").strip()
+    if err and _NON_PARAM_400_RE.search(err) and not _PARAM_ERROR_HINT_RE.search(err):
+        return None
+    if "reasoning_effort" in payload:
+        payload.pop("reasoning_effort", None)
+        cap_entry["reasoning_effort"] = False
+        return "reasoning_effort"
+    if "response_format" in payload:
+        payload.pop("response_format", None)
+        cap_entry["json_mode"] = False
+        return "json_mode"
+    return None

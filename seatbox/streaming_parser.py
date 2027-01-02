@@ -248,8 +248,8 @@ class StepsFirstActionParser:
         """Allow early dispatch ONLY for independently complete, low-risk, non-destructive steps."""
         from .safety_guard import (
             DESTRUCTIVE_VERBS_RE,
-            _detect_destructive_shell,
             _space_zero_width,
+            detect_destructive_shell,
             strip_zero_width,
         )
 
@@ -267,7 +267,7 @@ class StepsFirstActionParser:
         stripped = strip_zero_width(label_blob)
         candidates = (stripped,) if _space_zero_width(label_blob) == stripped else (stripped, _space_zero_width(label_blob))
         return not any(
-            DESTRUCTIVE_VERBS_RE.search(c) or _detect_destructive_shell(c)
+            DESTRUCTIVE_VERBS_RE.search(c) or detect_destructive_shell(c)
             for c in candidates
         )
 

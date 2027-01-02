@@ -345,16 +345,11 @@ class ChunkPlanner:
                         self.transport.send(http, endpoint, headers, payload),
                         timeout=3.0,
                     )
-                    if resp.status_code == 400 and (
-                        "reasoning_effort" in payload or "response_format" in payload
-                    ):
-                        if "reasoning_effort" in payload:
-                            payload.pop("reasoning_effort", None)
-                            cap_entry["reasoning_effort"] = False
-                            continue
-                        if "response_format" in payload:
-                            payload.pop("response_format", None)
-                            cap_entry["json_mode"] = False
+                    if resp.status_code == 400:
+                        from .retry_utils import strip_optional_param_on_400
+
+                        stripped_cap = strip_optional_param_on_400(payload, cap_entry, getattr(resp, "text", ""))
+                        if stripped_cap is not None:
                             continue
                     break
                 if resp is None:

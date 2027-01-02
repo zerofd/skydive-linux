@@ -568,20 +568,17 @@ async def plan_chunk_with_llm(
                         continue
                     await asyncio.sleep(compute_rate_limit_wait(parsed_ra, http_try, base_s=1.5))
                     continue
-                if resp.status_code == 400 and (
-                    "reasoning_effort" in payload or "response_format" in payload
-                ):
+                if resp.status_code == 400:
+                    from .retry_utils import strip_optional_param_on_400
+
                     # Strip optional params one at a time so rejecting reasoning_effort
                     # does not silently disable json_object recovery.
                     cur_entry = cap_map.setdefault((endpoint, payload["model"]), {"reasoning_effort": True, "json_mode": True})
-                    if "reasoning_effort" in payload:
-                        payload.pop("reasoning_effort", None)
-                        cur_entry["reasoning_effort"] = False
+                    stripped_cap = strip_optional_param_on_400(payload, cur_entry, getattr(resp, "text", ""))
+                    if stripped_cap == "reasoning_effort":
                         planner._supports_reasoning_effort = False
                         continue
-                    if "response_format" in payload:
-                        payload.pop("response_format", None)
-                        cur_entry["json_mode"] = False
+                    if stripped_cap == "json_mode":
                         planner._supports_json_mode = False
                         continue
                 if (

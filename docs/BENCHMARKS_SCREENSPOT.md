@@ -14,7 +14,8 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 
 | Grounder (`Q4_K_M` GGUF) | Disk Size | Overall Hit | Text (`50`) | Icon (`50`) | macOS Text (`25`) | macOS Icon (`25`) | Win Text (`25`) | Win Icon (`25`) | Mean L2 | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`Qwen3VL-4B-Instruct`** (`qwen3vl-4b`) | ~3.3 GB | **`87.0%`** (87/100) | **88.0%** (44/50) | **86.0%** (43/50) | 92.0% (23/25) | 96.0% (24/25) | 84.0% (21/25) | 76.0% (19/25) | **0.04993** | 2,822.1 ms | 6,267.1 ms |
+| **`Qwen3VL-4B-Instruct`** (`qwen3vl-4b`) | ~3.3 GB | **`87.0%`** (87/100) | 88.0% (44/50) | **86.0%** (43/50) | 92.0% (23/25) | **96.0%** (24/25) | 84.0% (21/25) | 76.0% (19/25) | 0.04993 | 2,822.1 ms | 6,267.1 ms |
+| **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`) | ~3.3 GB | **`89.0%`** (89/100) | **92.0%** (46/50) | **86.0%** (43/50) | 92.0% (23/25) | 88.0% (22/25) | **92.0%** (23/25) | **84.0%** (21/25) | **0.04917** | 3,164.4 ms | 7,088.7 ms |
 | **`dive-vision-0.8b` v2.5** (`dive-vision-0.8b`) | 621 MiB | **`66.0%`** (66/100) | 76.0% (38/50) | 56.0% (28/50) | 72.0% (18/25) | 56.0% (14/25) | 80.0% (20/25) | 56.0% (14/25) | 0.07453 | **450.6 ms** | **941.9 ms** |
 | **`dive-vision-0.8b` + Stage-2 zoom** (`--zoom-frac 0.35`) | 621 MiB | **`67.0%`** (67/100) | 74.0% (37/50) | **60.0%** (30/50) | 72.0% (18/25) | 56.0% (14/25) | 76.0% (19/25) | **64.0%** (16/25) | 0.08575 | 665.2 ms | 1,166.3 ms |
 
@@ -25,6 +26,9 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 - Note that `dive-vision-0.8b` is measured on the desktop-only `ScreenSpot_v2` subset above (no web/mobile split). Comparing raw full-frame (run on `:11482`) vs blind Stage-2 zoom crop (`bench_screenspot.py --zoom-frac 0.35`, run on a separate local `llama-server` instance on `:11483`, reusing `seatbox.pointing.remap_crop_point`):
   - Blind Stage-2 zoom gave **`+1.0 pp` overall (`66 -> 67/100`)**, **`+4.0 pp` on icons (`28 -> 30/50`, `windows/icon` `56% -> 64%`)**, and **`-2.0 pp` on text (`38 -> 37/50`)** at **`+214.6 ms` p50** (`+47.6%`).
   - Paired diff vs full-frame: `both_ok=63`, `both_miss=30`, **`fixed_by_zoom=4`** (all small Windows icons: pencil tool, back folder, volume, network), **`broken_by_zoom=3`** (`minimize this window`, `save the file`, `check microphone`), and mean L2 delta on Stage-1 hits was `+0.01386` (`0.07453 -> 0.08575` overall). Conclusion: keep full-frame as default for `dive-vision-0.8b` rather than paying double-pass latency on every click.
+- **`Qwen3VL-4B-Instruct` Stage-2 zoom (`--zoom-frac 0.35`, run on `:11484` vs full-frame on `:11481`, `96/100` parsed in both):**
+  - Hit rate rose **`87 -> 89/100 (+2.0 pp)`** (`text` `44 -> 46/50`, **`+4.0 pp`**; `windows/text` `21 -> 23/25` and `windows/icon` `19 -> 21/25`, both **`+8.0 pp`**; `macos/icon` `24 -> 22/25`, `-8.0 pp`), mean L2 improved **`0.04993 -> 0.04917`** (`n=96`), and p50 rose only **`+342.3 ms` (`+12.1%`, `2,822.1 -> 3,164.4 ms`)** because the cropped `35%` patch encodes fewer vision tokens.
+  - Paired diff vs full-frame: `both_ok=83`, `both_miss=7`, **`fixed_by_zoom=6`** (all Windows: rotate left, back folder, network settings, save file, choose shapes, account protection), **`broken_by_zoom=4`** (select python interpreter, unlock changes, screen timeout, adjust volume).
 - To verify or recompute per-OS/type sub-splits from historical result JSONs, join each result record against `desktop_strat100.jsonl` to attach `data_source` (`macos`/`windows`) and `data_type` (`text`/`icon`).
 
 ## Reproduce
@@ -38,6 +42,15 @@ python3 bench_screenspot.py \
   --timeout 30 \
   --out results_strat100_qwen3vl4b.json
 
+# Optional Stage-2 zoom crop for Qwen3VL-4B (server on :11484, --zoom-frac 0.35)
+python3 bench_screenspot.py \
+  --dataset /data/benchmarks/screenspot_v2/desktop_strat100.jsonl \
+  --endpoint http://127.0.0.1:11484 \
+  --profile qwen3vl-4b \
+  --zoom-frac 0.35 \
+  --timeout 45 \
+  --out results_strat100_qwen3vl4b_zoom35.json
+
 # dive-vision-0.8b (server on :11482, -c 6144 --image-min-tokens 64 --image-max-tokens 768 -ngl 99 --flash-attn on)
 python3 bench_screenspot.py \
   --dataset /data/benchmarks/screenspot_v2/desktop_strat100.jsonl \
@@ -46,10 +59,10 @@ python3 bench_screenspot.py \
   --timeout 30 \
   --out results_strat100_dive08b.json
 
-# Optional Stage-2 zoom crop comparison (add --zoom-frac 0.35)
+# Optional Stage-2 zoom crop comparison (server on :11483, add --zoom-frac 0.35)
 python3 bench_screenspot.py \
   --dataset /data/benchmarks/screenspot_v2/desktop_strat100.jsonl \
-  --endpoint http://127.0.0.1:11482 \
+  --endpoint http://127.0.0.1:11483 \
   --profile dive-vision-0.8b \
   --zoom-frac 0.35 \
   --timeout 30 \

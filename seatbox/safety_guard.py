@@ -425,7 +425,7 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
     return tokens[i], " ".join(tokens[i + 1 :])
 
 
-def _detect_destructive_shell(text: str) -> str:
+def detect_destructive_shell(text: str) -> str:
     """Linear-time detector for pipe-to-shell, recursive-force rm, and recursive 777 chmod."""
     if not text:
         return ""
@@ -494,6 +494,9 @@ def _detect_destructive_shell(text: str) -> str:
                     if has_r and has_777:
                         return "chmod -R 777"
     return ""
+
+
+_detect_destructive_shell = detect_destructive_shell
 
 
 def is_valid_confidence(value: object) -> bool:
