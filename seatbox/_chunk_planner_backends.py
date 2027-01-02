@@ -510,14 +510,22 @@ async def plan_chunk_with_llm(
             "max_tokens": 1024 if planner.realtime else 4096,
             "messages": outbound_messages,
         }
-        cap_key = (endpoint, ordered_models[0])
-        if getattr(planner, "_last_capability_key", None) != cap_key:
-            planner._last_capability_key = cap_key
-            planner._supports_reasoning_effort = True
-            planner._supports_json_mode = True
-        if eff_reasoning and planner._supports_reasoning_effort:
+        cap_map: dict[tuple[str, str], dict[str, bool]] = getattr(planner, "_model_capabilities", {})
+        if not hasattr(planner, "_model_capabilities"):
+            planner._model_capabilities = cap_map
+
+        def _load_model_caps(model_name: str) -> tuple[bool, bool]:
+            ck = (endpoint, model_name)
+            entry = cap_map.setdefault(ck, {"reasoning_effort": True, "json_mode": True})
+            planner._last_capability_key = ck
+            planner._supports_reasoning_effort = entry["reasoning_effort"]
+            planner._supports_json_mode = entry["json_mode"]
+            return entry["reasoning_effort"], entry["json_mode"]
+
+        sup_re, sup_jm = _load_model_caps(ordered_models[0])
+        if eff_reasoning and sup_re:
             payload["reasoning_effort"] = eff_reasoning
-        if use_json_mode and planner._supports_json_mode:
+        if use_json_mode and sup_jm:
             payload["response_format"] = {"type": "json_object"}
         try:
             resp: httpx.Response | None = None
@@ -536,15 +544,15 @@ async def plan_chunk_with_llm(
                         model_idx += 1
                         next_model = ordered_models[model_idx]
                         payload["model"] = next_model
-                        fb_cap_key = (endpoint, next_model)
-                        if getattr(planner, "_last_capability_key", None) != fb_cap_key:
-                            planner._last_capability_key = fb_cap_key
-                            planner._supports_reasoning_effort = True
-                            planner._supports_json_mode = True
-                            if eff_reasoning:
-                                payload["reasoning_effort"] = eff_reasoning
-                            if use_json_mode:
-                                payload["response_format"] = {"type": "json_object"}
+                        fb_re, fb_jm = _load_model_caps(next_model)
+                        if eff_reasoning and fb_re:
+                            payload["reasoning_effort"] = eff_reasoning
+                        else:
+                            payload.pop("reasoning_effort", None)
+                        if use_json_mode and fb_jm:
+                            payload["response_format"] = {"type": "json_object"}
+                        else:
+                            payload.pop("response_format", None)
                         continue
                     if planner.realtime:
                         if resp.status_code == 429:
@@ -565,12 +573,15 @@ async def plan_chunk_with_llm(
                 ):
                     # Strip optional params one at a time so rejecting reasoning_effort
                     # does not silently disable json_object recovery.
+                    cur_entry = cap_map.setdefault((endpoint, payload["model"]), {"reasoning_effort": True, "json_mode": True})
                     if "reasoning_effort" in payload:
                         payload.pop("reasoning_effort", None)
+                        cur_entry["reasoning_effort"] = False
                         planner._supports_reasoning_effort = False
                         continue
                     if "response_format" in payload:
                         payload.pop("response_format", None)
+                        cur_entry["json_mode"] = False
                         planner._supports_json_mode = False
                         continue
                 if (

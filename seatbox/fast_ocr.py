@@ -256,7 +256,8 @@ class FastOCR:
                 self._api = api
                 self._available = True
                 self._finalizer = weakref.finalize(self, _tess_cleanup, lib, api)
-        except Exception:
+        except (OSError, AttributeError, ctypes.ArgumentError, TypeError, ValueError) as exc:
+            _log.debug("FastOCR initialization failed: %s", exc)
             self._available = False
 
     @property
@@ -377,9 +378,8 @@ class FastOCR:
                         ):
                             continue
                         out[i] = hit
-            except Exception as exc:
-                _log.debug("ignored fallback error in fast_ocr:%d: %s", 377, exc)
-                pass
+            except (ImportError, OSError, ValueError, TypeError, RuntimeError, ctypes.ArgumentError) as exc:
+                _log.debug("FastOCR pill mask fallback failed: %s", exc)
 
         # If any text targets were missed on 1x (common for 9-11px UI text like 3-letter acronyms on scaled captures),
         # retry on a 2x upscaled grayscale pass before paying for slow VLM fallback.
@@ -449,9 +449,8 @@ def _tess_cleanup(lib: Any, api: Any) -> None:
     try:
         lib.TessBaseAPIEnd(api)
         lib.TessBaseAPIDelete(api)
-    except Exception as exc:
-        _log.debug("ignored fallback error in fast_ocr:%d: %s", 448, exc)
-        pass
+    except (OSError, AttributeError, ctypes.ArgumentError, TypeError, ValueError) as exc:
+        _log.debug("FastOCR cleanup failed: %s", exc)
 
 
 _GLOBAL_OCR: FastOCR | None = None

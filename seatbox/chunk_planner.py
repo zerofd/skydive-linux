@@ -207,6 +207,7 @@ class ChunkPlanner:
         self._supports_reasoning_effort = True
         self._supports_json_mode = True
         self._last_capability_key: tuple[str, str] | None = None
+        self._model_capabilities: dict[tuple[str, str], dict[str, bool]] = {}
         self._model_cooldowns: dict[str, float] = get_shared_model_cooldowns()
         self.max_consecutive_empty_turns = max(2, int(max_consecutive_empty_turns))
         self._empty_retry_level: int = 0

@@ -184,3 +184,71 @@ def test_static_invariants_for_overlay_error_pip_cockpit_and_http_mem_wrapping()
     assert re.search(r"needs:\s*\[release-arm64\]", rel_yml)
     assert "actions/download-artifact@" in rel_yml
     assert "SHA256SUMS-linux-aarch64.txt" in rel_yml
+    assert "'skydive/'" in rel_yml
+
+
+@pytest.mark.asyncio
+async def test_per_model_capability_cache_isolated_across_fallback() -> None:
+    import io
+    from types import SimpleNamespace
+
+    import httpx
+    from PIL import Image
+
+    from seatbox.chunk_planner import ChunkPlanner
+
+    seen: list[tuple[str, bool, bool]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        m = body["model"]
+        has_re = "reasoning_effort" in body
+        has_jm = "response_format" in body
+        seen.append((m, has_re, has_jm))
+        if m == "pri" and has_re:
+            return httpx.Response(400, json={"error": "no reasoning_effort"})
+        if m == "pri":
+            return httpx.Response(429, headers={"retry-after": "10"})
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"done":true,"steps":[],"reply":"ok"}'}}]},
+        )
+
+    class _Scr:
+        width = 320
+        height = 200
+        env: dict[str, str] = {}
+
+        async def capture(self, *_a, **_kw):
+            buf = io.BytesIO()
+            Image.new("RGB", (320, 200), (255, 255, 255)).save(buf, format="JPEG")
+            return SimpleNamespace(jpeg_bytes=buf.getvalue(), width=320, height=200, frame_hash="h", cap_ms=1.0, enc_ms=1.0)
+
+        async def release_all(self):
+            return {"ok": True}
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        from seatbox.retry_utils import reset_shared_model_cooldowns
+
+        reset_shared_model_cooldowns()
+        p = ChunkPlanner(
+            _Scr(),
+            http_client=http,
+            planner_url="http://localhost/v1",
+            planner_model="pri",
+            planner_fallback_models=["fb"],
+            planner_api_key="",
+            planner_cli="off",
+            reasoning_effort="low",
+            json_mode=True,
+        )
+        res = await p.execute("go", mode="live", max_rounds=1)
+        assert res.ok is True
+        assert seen == [
+            ("pri", True, True),
+            ("pri", False, True),
+            ("fb", True, True),
+        ]
+        assert p._model_capabilities[("http://localhost/v1/chat/completions", "pri")]["reasoning_effort"] is False
+        assert p._model_capabilities[("http://localhost/v1/chat/completions", "fb")]["reasoning_effort"] is True
+        reset_shared_model_cooldowns()

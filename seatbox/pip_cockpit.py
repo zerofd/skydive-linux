@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -746,7 +747,6 @@ def run_pip_cockpit(
         mic_btn.set_label("Listening...")
 
         def _capture_and_transcribe() -> None:
-            import subprocess
             import tempfile
             from pathlib import Path
 
@@ -793,7 +793,7 @@ def run_pip_cockpit(
                 else:
                     ctrl.record_trace("voice", f"dropped ({dec.reason}): {txt}")
                     GLib.idle_add(_refresh_trace_ui)
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as exc:
                 ctrl.record_trace("voice", f"capture failed: {exc}")
                 GLib.idle_add(_refresh_trace_ui)
             finally:
@@ -875,9 +875,8 @@ def run_pip_cockpit(
                 scaled = pb.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
                 if scaled is not None:
                     img.set_from_pixbuf(scaled)
-        except Exception as exc:
-            _log.debug("ignored fallback error in pip_cockpit:%d: %s", 856, exc)
-            pass
+        except (GLib.Error, OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+            _log.debug("PiP frame decode failed: %s", exc)
         _refresh_header_ui()
         return False
 
@@ -1006,7 +1005,7 @@ def run_pip_cockpit(
                 try:
                     await c.start()
                     s.client = c
-                except Exception as exc:
+                except (OSError, RuntimeError, TimeoutError, ValueError, KeyError) as exc:
                     ctrl.record_trace("error", f"Failed to connect {s.wayland_display}: {exc}", seat_id=s.seat_id)
             fid = 1
             try:

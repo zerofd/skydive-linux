@@ -10,6 +10,12 @@ import subprocess
 from dataclasses import dataclass
 
 SERVICE_NAME = "seatbox"
+_KEYRING_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    subprocess.SubprocessError,
+    ValueError,
+    TypeError,
+)
 
 
 @dataclass(frozen=True)
@@ -45,7 +51,7 @@ def set_secret(provider: str, account: str, secret: str, *, runner=subprocess.ru
     ]
     try:
         proc = runner(cmd, input=secret.encode("utf-8"), capture_output=True, timeout=5.0, check=False)
-    except Exception as exc:
+    except _KEYRING_ERRORS as exc:
         return KeyringResult(ok=False, error=f"keyring_error:{type(exc).__name__}")
     if proc.returncode != 0:
         return KeyringResult(ok=False, error="keyring_store_failed")
@@ -63,7 +69,7 @@ def get_secret(provider: str, account: str = "default", *, runner=subprocess.run
     cmd = [tool, "lookup", "service", SERVICE_NAME, "provider", p, "account", a]
     try:
         proc = runner(cmd, capture_output=True, timeout=5.0, check=False)
-    except Exception as exc:
+    except _KEYRING_ERRORS as exc:
         return KeyringResult(ok=False, error=f"keyring_error:{type(exc).__name__}")
     if proc.returncode != 0:
         return KeyringResult(ok=False, error="secret_not_found")
@@ -82,6 +88,6 @@ def delete_secret(provider: str, account: str = "default", *, runner=subprocess.
     cmd = [tool, "clear", "service", SERVICE_NAME, "provider", p, "account", a]
     try:
         proc = runner(cmd, capture_output=True, timeout=5.0, check=False)
-    except Exception as exc:
+    except _KEYRING_ERRORS as exc:
         return KeyringResult(ok=False, error=f"keyring_error:{type(exc).__name__}")
     return KeyringResult(ok=proc.returncode == 0, error="" if proc.returncode == 0 else "keyring_clear_failed")

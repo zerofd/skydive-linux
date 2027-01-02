@@ -167,7 +167,7 @@ def _probe_warm_providers_safe() -> dict[str, Any]:
         from .warm_providers import probe_warm_providers
 
         return probe_warm_providers()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
         return {"error": str(exc)}
 
 
@@ -181,7 +181,7 @@ def _probe_control_socket() -> dict[str, Any]:
             "listening": sock.exists(),
             "hypr_abort_bind": hyprland_abort_bind_configured(),
         }
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
         return {"error": str(exc)}
 
 

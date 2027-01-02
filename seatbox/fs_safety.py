@@ -80,7 +80,7 @@ def _open_parent_dir_fd(parent: Path, *, reject_symlink: bool) -> int:
             os.close(dir_fd)
             dir_fd = next_fd
         return dir_fd
-    except Exception:
+    except BaseException:
         with contextlib.suppress(OSError):
             os.close(dir_fd)
         raise
@@ -202,7 +202,7 @@ def atomic_write_bytes(
         tmp_name = ""
         _fsync_dir_fd(dir_fd)
         return target
-    except Exception:
+    except BaseException:
         if fd >= 0 and not closed:
             with contextlib.suppress(OSError):
                 os.close(fd)

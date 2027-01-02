@@ -137,6 +137,7 @@ class ControlSocketServer:
             payload["latency_ms"] = round(monotonic_ms() - t0, 3)
             return payload
         except Exception as exc:
+            _log.debug("control socket handler failed for %s: %s", action, exc)
             return {
                 "ok": False,
                 "action": action,
@@ -156,9 +157,8 @@ class ControlSocketServer:
             resp = await self._dispatch(req if isinstance(req, dict) else {})
             writer.write((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
             await writer.drain()
-        except Exception as exc:
-            _log.debug("ignored fallback error in control_socket:%d: %s", 156, exc)
-            pass
+        except (OSError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+            _log.debug("control socket client handler failed: %s", exc)
         finally:
             writer.close()
             with contextlib.suppress(Exception):
@@ -222,7 +222,7 @@ def send_control_command(
             resp["client_latency_ms"] = round(monotonic_ms() - t0, 3)
             return resp
         return {"ok": False, "error": "invalid_control_response"}
-    except Exception as exc:
+    except (OSError, TimeoutError, ValueError) as exc:
         if act == "abort":
             return {
                 "ok": True,

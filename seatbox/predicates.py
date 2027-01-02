@@ -20,6 +20,7 @@ import inspect
 import logging
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -439,12 +440,13 @@ async def _fetch_dom_state_async(spec: dict[str, Any], ctx: PredicateContext) ->
         return res
     cdp_url = str(spec.get("cdp_url") or ctx.cdp_url or "").strip()
     if cdp_url:
-        from .adapters.browser_cdp import BrowserCdpAdapter
+        from .adapters.browser_cdp import BrowserCdpAdapter, _CDP_ERRORS
         adapter = BrowserCdpAdapter()
         try:
             snap = await adapter.snapshot_dom(cdp_url)
             return snap
-        except Exception:
+        except _CDP_ERRORS as exc:
+            logging.getLogger(__name__).debug("DOM predicate snapshot failed (%s)", type(exc).__name__)
             return {"ok": False}
         finally:
             await adapter.close()
@@ -494,7 +496,16 @@ async def evaluate_predicate(
             if inspect.isawaitable(val):
                 val = await val
             return isinstance(val, str) and (needle in val)
-        except Exception as exc:
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            UnicodeDecodeError,
+            RuntimeError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as exc:
             logging.getLogger(__name__).debug("Clipboard predicate unavailable (%s)", type(exc).__name__)
             return False
 

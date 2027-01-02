@@ -233,7 +233,17 @@ class ReactiveControl(_ReactiveTrackingMixin, ReactiveBenchMixin):
                         ts = float(raw_mono) / 1000.0 if (raw_mono is not None and float(raw_mono) > 0.0) else time.monotonic()
                         jpeg = self._encode_masked_jpeg(rgb) if need_jpeg else b""
                         return rgb, ts, True, jpeg
-                except Exception:
+                except (
+                    OSError,
+                    RuntimeError,
+                    TimeoutError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    KeyError,
+                    NotImplementedError,
+                ) as exc:
+                    _log.debug("raw capture unavailable, falling back to JPEG: %s", exc)
                     self._raw_unavailable = True
 
         jpeg = await self.capture(scale=1.0 if self._frame_shape is not None else None)
@@ -300,8 +310,8 @@ class ReactiveControl(_ReactiveTrackingMixin, ReactiveBenchMixin):
             mask_fn = getattr(self.actor, "_apply_privacy_mask", None)
             jpeg = mask_fn(raw_jpeg, self.region) if callable(mask_fn) else raw_jpeg
             res_list = await asyncio.to_thread(ocr_inst.locate_targets, jpeg, [label])
-        except Exception as exc:
-            _log.debug("ignored fallback error in reactive:%d: %s", 381, exc)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            _log.debug("FastOCR reacquire failed: %s", exc)
             return None
         res = res_list[0] if res_list else None
         if res is None or res.status != "found" or res.point is None:
@@ -576,9 +586,8 @@ class ReactiveControl(_ReactiveTrackingMixin, ReactiveBenchMixin):
                     m_scr = _re.search(r"\b(?:you are|you're|your name is)\s+([A-Z]?[a-z]{2,15})\b", scr_txt, _re.I)
                     if m_scr:
                         eff_addressee = m_scr.group(1).strip(".,!?;:").capitalize()
-            except Exception as exc:
-                _log.debug("ignored fallback error in reactive:%d: %s", 1297, exc)
-                pass
+            except (ImportError, OSError, RuntimeError, TimeoutError, ValueError, TypeError, AttributeError) as exc:
+                _log.debug("speech_loop addressee OCR failed: %s", exc)
         orig_partial = getattr(self.source, "partial_interval_s", None)
         if isinstance(orig_partial, (int, float)) and orig_partial > 0.12:
             self.source.partial_interval_s = 0.12

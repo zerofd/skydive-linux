@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .adapters.browser_cdp import BrowserCdpAdapter
+from .adapters.browser_cdp import BrowserCdpAdapter, _CDP_ERRORS
 from .native_client import NativeWaylandClient
 from .policy import SecurityPolicy
 from .router import ActionContext, ActionRouter
@@ -514,7 +514,7 @@ asyncio.run(run())
         if self._cdp is not None:
             try:
                 await asyncio.wait_for(self._cdp.close(), timeout=5.0)
-            except Exception as exc:
+            except _CDP_ERRORS as exc:
                 _log.warning("Browser connection cleanup failed (%s)", type(exc).__name__)
             self._cdp = None
         self._cdp_url = ""
