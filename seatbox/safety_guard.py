@@ -33,7 +33,7 @@ def strip_zero_width(text: str) -> str:
     return "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
 
 
-def _space_zero_width(text: str) -> str:
+def space_zero_width(text: str) -> str:
     """Replace zero-width, soft-hyphen, NUL, and Unicode Cf chars with spaces."""
     if not text:
         return ""
@@ -41,6 +41,9 @@ def _space_zero_width(text: str) -> str:
     if spaced.isascii():
         return spaced
     return "".join(" " if unicodedata.category(ch) == "Cf" else ch for ch in spaced)
+
+
+_space_zero_width = space_zero_width
 
 
 def neutralize_untrusted_tags(text: str) -> str:
@@ -294,10 +297,11 @@ _SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
 _TIMEOUT_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 _CMD_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;\n]")
 _FETCH_CMD_RE = re.compile(r"(?:^|\s|/)(?:curl|wget)(?:\s|$)", re.IGNORECASE)
-_COMMAND_LOOKUP_RE = re.compile(r"^(?:/\S+/)?command\s+(?:-[p]*[vV])(?:\s|$)")
+_COMMAND_LOOKUP_RE = re.compile(r"^(?:/\S+/)?command(?:\s+-[pvV]+)+(?:\s|$)")
 _PIPE_SHELL_TARGETS: frozenset[str] = frozenset({
     "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh",
     "fish", "python", "python3", "perl", "ruby", "node", "deno", "bun", "php", "lua", "osascript",
+    "eval",
 })
 _ENV_SPLIT_DEPTH_LIMIT = 8
 _ENV_SPLIT_SENTINEL = "__env_split_depth_limit__"
@@ -349,14 +353,21 @@ def _parse_env_short_split(cur: str) -> tuple[bool, str | None]:
     return False, None
 
 
+_SUBSHELL_PREFIX_RE = re.compile(r"^[(\{]+\s*")
+
+
 def _extract_shell_command(text: str) -> tuple[str, str]:
     """Extract leading executable token and remaining args from typed terminal text."""
     s = strip_zero_width(str(text or "")).strip()
+    s = _SUBSHELL_PREFIX_RE.sub("", s).strip()
     if not s:
         return "", ""
     tokens = _split_shell_tokens(s)
     if not tokens:
         return "", ""
+    # Strip trailing ')' / '}' from single-token subshells like `(bash)`.
+    if len(tokens) == 1:
+        tokens = [tokens[0].rstrip(")};")]
     i = 0
     expansions = 0
 
@@ -408,9 +419,13 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
                             continue
                         i += 1
                         break
+                    # Bundled short flag ending with arg-taking flag (`-ia fake`, `-iu HOME`).
+                    if cur.startswith("-") and not cur.startswith("--") and len(cur) > 2 and cur[-1] in ("a", "u", "C"):
+                        i += 2 if (i + 1 < len(tokens)) else 1
+                        continue
                 if cur.startswith("-"):
                     i += 1
-                    if cur in arg_flags and i < len(tokens) and not tokens[i].startswith("-"):
+                    if cur in arg_flags and i < len(tokens):
                         i += 1
                     continue
                 if wrapper == "timeout" and not seen_duration and _TIMEOUT_DURATION_RE.match(cur):
@@ -422,7 +437,7 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
         break
     if i >= len(tokens):
         return tokens[0], " ".join(tokens[1:])
-    return tokens[i], " ".join(tokens[i + 1 :])
+    return tokens[i].rstrip(")};"), " ".join(tokens[i + 1 :])
 
 
 def detect_destructive_shell(text: str) -> str:
