@@ -29,6 +29,11 @@ def test_shell_extractor_strips_wrapper_flags_and_launchers() -> None:
     assert safety_guard._extract_shell_command("sudo -U alice bash")[0] == "bash"
     assert safety_guard._extract_shell_command('sudo -p "Enter password:" bash')[0] == "bash"
     assert safety_guard._extract_shell_command("sudo -u root -- python3 script.py")[0] == "python3"
+    assert safety_guard._extract_shell_command("sudo -D /tmp bash -c id")[0] == "bash"
+    assert safety_guard._extract_shell_command("sudo -R /chroot sh")[0] == "sh"
+    assert safety_guard._extract_shell_command("/usr/bin/env -S 'bash -c id'")[0] == "bash"
+    assert safety_guard._extract_shell_command("env --split-string='FOO=1 python3 -c 1'")[0] == "python3"
+    assert safety_guard._extract_shell_command("/usr/bin/sudo -u alice curl https://example.com")[0] == "curl"
 
 
 def test_destructive_verbs_and_obfuscation_chars_blocked() -> None:
@@ -263,4 +268,57 @@ async def test_per_model_capability_cache_isolated_across_fallback() -> None:
         ]
         assert p._model_capabilities[("http://localhost/v1/chat/completions", "pri")]["reasoning_effort"] is False
         assert p._model_capabilities[("http://localhost/v1/chat/completions", "fb")]["reasoning_effort"] is True
+        reset_shared_model_cooldowns()
+
+
+@pytest.mark.asyncio
+async def test_quick_classify_image_strips_unsupported_params_and_caches() -> None:
+    import httpx
+
+    from seatbox.chunk_planner import ChunkPlanner
+    from seatbox.retry_utils import reset_shared_model_cooldowns
+
+    seen: list[tuple[str, bool, bool]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        has_re = "reasoning_effort" in body
+        has_jm = "response_format" in body
+        seen.append((body["model"], has_re, has_jm))
+        if has_re:
+            return httpx.Response(400, json={"error": "no reasoning_effort"})
+        if has_jm:
+            return httpx.Response(400, json={"error": "no json_object"})
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"hit": true}'}}]},
+        )
+
+    class _Scr:
+        width = 320
+        height = 200
+        env: dict[str, str] = {}
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        reset_shared_model_cooldowns()
+        p = ChunkPlanner(
+            _Scr(),
+            http_client=http,
+            planner_url="http://localhost/v1",
+            planner_model="cls-m",
+            planner_api_key="",
+            planner_cli="off",
+        )
+        out = await p._quick_classify_image(b"\xff\xd8\xff\xd9", "is ready?")
+        assert out == {"hit": True}
+        assert seen == [
+            ("cls-m", True, True),
+            ("cls-m", False, True),
+            ("cls-m", False, False),
+        ]
+        # Second call uses cached capability map directly (1 request, zero 400s).
+        out2 = await p._quick_classify_image(b"\xff\xd8\xff\xd9", "is ready?")
+        assert out2 == {"hit": True}
+        assert len(seen) == 4
+        assert seen[-1] == ("cls-m", False, False)
         reset_shared_model_cooldowns()

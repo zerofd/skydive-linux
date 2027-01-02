@@ -16,12 +16,15 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **`Qwen3VL-4B-Instruct`** (`qwen3vl-4b`) | ~3.3 GB | **`87.0%`** (87/100) | **88.0%** (44/50) | **86.0%** (43/50) | 92.0% (23/25) | 96.0% (24/25) | 84.0% (21/25) | 76.0% (19/25) | **0.04993** | 2,822.1 ms | 6,267.1 ms |
 | **`dive-vision-0.8b` v2.5** (`dive-vision-0.8b`) | 621 MiB | **`66.0%`** (66/100) | 76.0% (38/50) | 56.0% (28/50) | 72.0% (18/25) | 56.0% (14/25) | 80.0% (20/25) | 56.0% (14/25) | 0.07453 | **450.6 ms** | **941.9 ms** |
+| **`dive-vision-0.8b` + Stage-2 zoom** (`--zoom-frac 0.35`) | 621 MiB | **`67.0%`** (67/100) | 74.0% (37/50) | **60.0%** (30/50) | 72.0% (18/25) | 56.0% (14/25) | 76.0% (19/25) | **64.0%** (16/25) | 0.08575 | 665.2 ms | 1,166.3 ms |
 
 ## Tradeoff & Repro Notes
 
 - **`dive-vision-0.8b` runs `6.3x` faster (`450.6 ms` vs `2,822.1 ms` p50)** at `~1/5` the footprint (`621 MiB`), while **`Qwen3VL-4B-Instruct` leads accuracy by `+21 pp` overall** (`+30 pp` on small desktop icons).
 - **Prompt/template fix caught during benchmarking:** `dive-vision-0.8b` v2.5 (`alisharjeell/dive-vision-0.8b-gguf`) is trained for zero-think RIL commands (`click!x,y`) rather than JSON. Without `chat_template_kwargs: {"enable_thinking": false}`, `llama-server` emits output into `reasoning_content` (leaving `content` empty) and causes `0/100` parses; with `-c 6144 --image-min-tokens 64 --image-max-tokens 768` and `bench_screenspot.py`'s native RIL chat request + `parse_dive_ril_point()`, all `100/100` samples parse cleanly with `0` errors.
-- Note that `dive-vision-0.8b` is measured on the desktop-only `ScreenSpot_v2` subset above (no web/mobile split), and `bench_screenspot.py` sends raw full-frame screenshots (no Stage-2 zoom crop).
+- Note that `dive-vision-0.8b` is measured on the desktop-only `ScreenSpot_v2` subset above (no web/mobile split). Comparing raw full-frame vs blind Stage-2 zoom crop (`bench_screenspot.py --zoom-frac 0.35`, reusing `seatbox.pointing.remap_crop_point`):
+  - Blind Stage-2 zoom gave **`+1.0 pp` overall (`66 -> 67/100`)**, **`+4.0 pp` on icons (`28 -> 30/50`, `windows/icon` `56% -> 64%`)**, and **`-2.0 pp` on text (`38 -> 37/50`)** at **`+214.6 ms` p50** (`+47.6%`).
+  - Paired diff vs full-frame: `both_ok=63`, `both_miss=30`, **`fixed_by_zoom=4`** (all small Windows icons: pencil tool, back folder, volume, network), **`broken_by_zoom=3`** (`minimize this window`, `save the file`, `check microphone`), and mean L2 delta on Stage-1 hits was `+0.01386` (`0.07453 -> 0.08575` overall). Conclusion: keep full-frame as default for `dive-vision-0.8b` rather than paying double-pass latency on every click.
 - To verify or recompute per-OS/type sub-splits from historical result JSONs, join each result record against `desktop_strat100.jsonl` to attach `data_source` (`macos`/`windows`) and `data_type` (`text`/`icon`).
 
 ## Reproduce
@@ -42,4 +45,13 @@ python3 bench_screenspot.py \
   --profile dive-vision-0.8b \
   --timeout 30 \
   --out results_strat100_dive08b.json
+
+# Optional Stage-2 zoom crop comparison (add --zoom-frac 0.35)
+python3 bench_screenspot.py \
+  --dataset /data/benchmarks/screenspot_v2/desktop_strat100.jsonl \
+  --endpoint http://127.0.0.1:11482 \
+  --profile dive-vision-0.8b \
+  --zoom-frac 0.35 \
+  --timeout 30 \
+  --out results_strat100_dive08b_zoom35.json
 ```

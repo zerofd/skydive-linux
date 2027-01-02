@@ -316,12 +316,13 @@ class ChunkPlanner:
         if self.planner_api_key:
             headers["Authorization"] = f"Bearer {self.planner_api_key}"
         for attempt_i, m in enumerate(ordered[:4]):
+            cap_entry = self._model_capabilities.setdefault(
+                (endpoint, m), {"reasoning_effort": True, "json_mode": True}
+            )
             payload: dict[str, Any] = {
                 "model": m,
                 "temperature": 0.0,
                 "max_tokens": 128,
-                "reasoning_effort": "none",
-                "response_format": {"type": "json_object"},
                 "messages": [
                     {
                         "role": "user",
@@ -332,11 +333,32 @@ class ChunkPlanner:
                     }
                 ],
             }
+            if cap_entry["reasoning_effort"]:
+                payload["reasoning_effort"] = "none"
+            if cap_entry["json_mode"]:
+                payload["response_format"] = {"type": "json_object"}
             try:
-                resp, data = await asyncio.wait_for(
-                    self.transport.send(http, endpoint, headers, payload),
-                    timeout=3.0,
-                )
+                resp = None
+                data: dict[str, Any] = {}
+                for _strip_try in range(3):
+                    resp, data = await asyncio.wait_for(
+                        self.transport.send(http, endpoint, headers, payload),
+                        timeout=3.0,
+                    )
+                    if resp.status_code == 400 and (
+                        "reasoning_effort" in payload or "response_format" in payload
+                    ):
+                        if "reasoning_effort" in payload:
+                            payload.pop("reasoning_effort", None)
+                            cap_entry["reasoning_effort"] = False
+                            continue
+                        if "response_format" in payload:
+                            payload.pop("response_format", None)
+                            cap_entry["json_mode"] = False
+                            continue
+                    break
+                if resp is None:
+                    continue
                 if resp.status_code == 429:
                     self._model_cooldowns[m] = time.monotonic() + clamp_rate_limit_cooldown(
                         _parse_retry_after(resp.headers.get("retry-after"))

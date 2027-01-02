@@ -144,6 +144,15 @@ def test_grounder_profiles_and_benchmark_helpers(tmp_path: Path):
     assert parse_dive_ril_point("«annotate!500,250»") == (0.5, 0.25)
     assert parse_dive_ril_point("noop!") is None
 
+    from bench_screenspot import compute_refine_crop_rect
+
+    # Clamped crop centered near top-left edge keeps requested fraction dimensions.
+    assert compute_refine_crop_rect((0.05, 0.05), 1000, 800, 0.35) == (0, 0, 350, 280)
+    # Centered interior crop spans exact [x0, y0, cw, ch].
+    assert compute_refine_crop_rect((0.5, 0.5), 1000, 800, 0.35) == (325, 260, 350, 280)
+    # Clamped near bottom-right corner never exceeds image bounds.
+    assert compute_refine_crop_rect((0.99, 0.99), 1000, 800, 0.35) == (650, 520, 350, 280)
+
     bbox = normalize_bbox([400, 200, 600, 300], 1000, 1000)
     hit, l2 = evaluate_point_in_bbox((0.5, 0.25), bbox)
     assert hit is True and l2 == 0.0

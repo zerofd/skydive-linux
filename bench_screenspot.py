@@ -103,14 +103,22 @@ def query_grounder_endpoint(
     client: httpx.Client,
     endpoint: str,
     *,
-    image_path: Path,
+    image_path: Path | None = None,
+    image_bytes: bytes | None = None,
+    mime: str | None = None,
     instruction: str,
     profile: str,
     model: str = "",
 ) -> tuple[tuple[float, float] | None, float, str]:
-    raw_bytes = image_path.read_bytes()
+    if image_bytes is None:
+        assert image_path is not None
+        raw_bytes = image_path.read_bytes()
+        eff_mime = mime or ("image/png" if image_path.suffix.lower() == ".png" else "image/jpeg")
+    else:
+        raw_bytes = image_bytes
+        eff_mime = mime or "image/jpeg"
     b64 = base64.b64encode(raw_bytes).decode("ascii")
-    mime = "image/png" if image_path.suffix.lower() == ".png" else "image/jpeg"
+    mime = eff_mime
     if str(profile or "").strip().lower() == "dive-vision-0.8b":
         # Dive-Vision 0.8B v2.5 uses zero-think RIL via chat completions (avoids randomized media_marker).
         payload: dict[str, Any] = {
@@ -183,6 +191,25 @@ def query_grounder_endpoint(
     return pt, round(dt_ms, 1), ""
 
 
+def compute_refine_crop_rect(
+    stage1_norm_xy: tuple[float, float],
+    width: int,
+    height: int,
+    zoom_frac: float,
+) -> tuple[int, int, int, int]:
+    """Compute a clamped (x, y, w, h) Stage-2 zoom crop centered on a Stage-1 `[0, 1]` point."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    frac = max(0.15, min(1.0, float(zoom_frac)))
+    cw = max(64, min(w, int(round(w * frac))))
+    ch = max(64, min(h, int(round(h * frac))))
+    cx = stage1_norm_xy[0] * w
+    cy = stage1_norm_xy[1] * h
+    x0 = max(0, min(w - cw, int(round(cx - cw * 0.5))))
+    y0 = max(0, min(h - ch, int(round(cy - ch * 0.5))))
+    return (x0, y0, cw, ch)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Evaluate a Seatbox grounder endpoint on a ScreenSpot-format JSONL file.")
     ap.add_argument("--dataset", required=True, help="Path to JSONL with image_path, instruction, bbox, width, height")
@@ -191,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--timeout", type=float, default=15.0)
+    ap.add_argument("--zoom-frac", type=float, default=0.0, help="Enable Stage-2 zoom crop (e.g. 0.35 or 0.50); 0 disables")
     ap.add_argument("--out", default="")
     args = ap.parse_args(argv)
 
@@ -200,13 +228,16 @@ def main(argv: list[str] | None = None) -> int:
         lines = lines[: args.limit]
 
     results: list[GroundingSampleResult] = []
+    zoom_frac = float(args.zoom_frac or 0.0)
     with httpx.Client(timeout=args.timeout, trust_env=False) as client:
         for idx, line in enumerate(lines):
             item = json.loads(line)
             img_p = Path(item["image_path"])
             if not img_p.is_absolute():
                 img_p = (ds_path.parent / img_p).resolve()
-            bbox = normalize_bbox(item["bbox"], int(item.get("width", 1000)), int(item.get("height", 1000)))
+            iw = int(item.get("width", 1000))
+            ih = int(item.get("height", 1000))
+            bbox = normalize_bbox(item["bbox"], iw, ih)
             try:
                 pt, lat_ms, err = query_grounder_endpoint(
                     client,
@@ -216,6 +247,37 @@ def main(argv: list[str] | None = None) -> int:
                     profile=args.profile,
                     model=args.model,
                 )
+                if zoom_frac > 0.0 and pt is not None and not err:
+                    import io
+
+                    from PIL import Image
+
+                    from seatbox.pointing import remap_crop_point
+
+                    with Image.open(img_p) as im:
+                        rgb = im.convert("RGB")
+                        rw, rh = rgb.size
+                        crop_rect = compute_refine_crop_rect(pt, rw, rh, zoom_frac)
+                        x0, y0, cw, ch = crop_rect
+                        buf = io.BytesIO()
+                        rgb.crop((x0, y0, x0 + cw, y0 + ch)).save(buf, format="JPEG", quality=92)
+                    pt2, lat2, err2 = query_grounder_endpoint(
+                        client,
+                        args.endpoint,
+                        image_bytes=buf.getvalue(),
+                        mime="image/jpeg",
+                        instruction=str(item["instruction"]),
+                        profile=args.profile,
+                        model=args.model,
+                    )
+                    lat_ms = round(lat_ms + lat2, 1)
+                    if pt2 is not None and not err2:
+                        remapped = remap_crop_point(
+                            (pt2[0] * 1000.0, pt2[1] * 1000.0),
+                            crop_rect,
+                            (rw, rh),
+                        )
+                        pt = (remapped[0] / 1000.0, remapped[1] / 1000.0)
             except Exception as exc:
                 pt, lat_ms, err = None, 0.0, f"{type(exc).__name__}:{exc}"
             hit, l2 = evaluate_point_in_bbox(pt, bbox)
@@ -232,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     summary = summarize_results(results, profile=args.profile, endpoint=args.endpoint)
+    if zoom_frac > 0.0:
+        summary["zoom_frac"] = zoom_frac
     out = {"summary": summary, "results": [asdict(r) for r in results]}
     if args.out:
         out_p = Path(args.out)

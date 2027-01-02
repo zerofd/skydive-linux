@@ -79,10 +79,12 @@ class SeatAppLauncher:
     def chromium_gpu_flags(render_node: str | None) -> list[str]:
         """Return GPU acceleration flags when a DRM render node is present, else SwiftShader fallback."""
         if render_node and render_node.strip():
+            # Use ANGLE/EGL (radeonsi/iris/nouveau) rather than --enable-features=Vulkan:
+            # Vulkan ANGLE silently leaves accelerated 2D <canvas> blank on Chromium 159 +
+            # headless Sway (getImageData returns [0,0,0,0]) and clobbers other --enable-features.
             return [
                 "--use-gl=angle",
-                "--use-angle=vulkan",
-                "--enable-features=Vulkan",
+                "--use-angle=gl-egl",
                 "--enable-gpu-rasterization",
                 "--ignore-gpu-blocklist",
             ]

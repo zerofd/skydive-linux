@@ -276,8 +276,12 @@ def _is_dangerous_hotkey(keys: str | list[str] | None) -> str:
 
 _SHELL_WRAPPERS = frozenset({"sudo", "env", "command", "exec", "nice", "nohup", "timeout", "stdbuf", "setsid", "time"})
 _SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
-    "sudo": frozenset({"-u", "--user", "-U", "--other-user", "-g", "--group", "-h", "--host", "-C", "--close-from", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout"}),
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "sudo": frozenset({
+        "-u", "--user", "-U", "--other-user", "-g", "--group", "-h", "--host",
+        "-C", "--close-from", "-p", "--prompt", "-r", "--role", "-t", "--type",
+        "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot",
+    }),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
     "exec": frozenset({"-a"}),
@@ -286,22 +290,27 @@ _SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
 _TIMEOUT_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 
 
+def _split_shell_tokens(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
 def _extract_shell_command(text: str) -> tuple[str, str]:
     """Extract leading executable token and remaining args from typed terminal text."""
     s = strip_zero_width(str(text or "")).strip()
     if not s:
         return "", ""
-    try:
-        tokens = shlex.split(s)
-    except ValueError:
-        tokens = s.split()
+    tokens = _split_shell_tokens(s)
     if not tokens:
         return "", ""
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok in _SHELL_WRAPPERS or _ENV_ASSIGN_RE.match(tok):
-            arg_flags = _SHELL_FLAG_WITH_ARG.get(tok, frozenset())
+        wrapper = _norm_bin_name(tok)
+        if wrapper in _SHELL_WRAPPERS or _ENV_ASSIGN_RE.match(tok):
+            arg_flags = _SHELL_FLAG_WITH_ARG.get(wrapper, frozenset())
             i += 1
             seen_duration = False
             while i < len(tokens):
@@ -309,12 +318,23 @@ def _extract_shell_command(text: str) -> tuple[str, str]:
                 if cur == "--":
                     i += 1
                     break
+                if wrapper == "env" and cur in ("-S", "--split-string"):
+                    i += 1
+                    if i < len(tokens):
+                        expanded = _split_shell_tokens(tokens[i])
+                        tokens = tokens[:i] + expanded + tokens[i + 1 :]
+                    break
+                if wrapper == "env" and cur.startswith("--split-string="):
+                    expanded = _split_shell_tokens(cur.split("=", 1)[1])
+                    i += 1
+                    tokens = tokens[:i] + expanded + tokens[i:]
+                    break
                 if cur.startswith("-"):
                     i += 1
                     if cur in arg_flags and i < len(tokens) and not tokens[i].startswith("-"):
                         i += 1
                     continue
-                if tok == "timeout" and not seen_duration and _TIMEOUT_DURATION_RE.match(cur):
+                if wrapper == "timeout" and not seen_duration and _TIMEOUT_DURATION_RE.match(cur):
                     seen_duration = True
                     i += 1
                     continue

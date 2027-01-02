@@ -387,24 +387,25 @@ def test_launch_chromium_wires_gpu_flags_and_respects_disable_gpu(tmp_path: Path
     ):
         monkeypatch.delenv("SEATBOX_CHROMIUM_NO_SANDBOX", raising=False)
 
-        # 1. With render node -> Vulkan GPU flags, no SwiftShader
+        # 1. With render node -> ANGLE/EGL hardware GPU flags, no SwiftShader or Vulkan canvas bug
         r_gpu = launcher.launch_chromium(_make_seat("/dev/dri/renderD128"), profile_dir=tmp_path / "p1")
         assert r_gpu["ok"] is True
-        assert "--use-angle=vulkan" in launched_argvs[-1]
+        assert "--use-angle=gl-egl" in launched_argvs[-1]
+        assert "--use-angle=vulkan" not in launched_argvs[-1]
         assert "--use-angle=swiftshader" not in launched_argvs[-1]
 
         # 2. Without render node -> SwiftShader fallback
         r_sw = launcher.launch_chromium(_make_seat(None), profile_dir=tmp_path / "p2")
         assert r_sw["ok"] is True
         assert "--use-angle=swiftshader" in launched_argvs[-1]
-        assert "--use-angle=vulkan" not in launched_argvs[-1]
+        assert "--use-angle=gl-egl" not in launched_argvs[-1]
 
         # 3. SEATBOX_CHROMIUM_NO_SANDBOX=1 injects --disable-gpu -> suppress GPU flags
         monkeypatch.setenv("SEATBOX_CHROMIUM_NO_SANDBOX", "1")
         r_ci = launcher.launch_chromium(_make_seat("/dev/dri/renderD128"), profile_dir=tmp_path / "p3")
         assert r_ci["ok"] is True
         assert "--disable-gpu" in launched_argvs[-1]
-        assert "--use-angle=vulkan" not in launched_argvs[-1]
+        assert "--use-angle=gl-egl" not in launched_argvs[-1]
         assert "--enable-gpu-rasterization" not in launched_argvs[-1]
 
 
