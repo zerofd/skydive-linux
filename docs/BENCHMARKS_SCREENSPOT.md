@@ -19,6 +19,15 @@ Zero-shot desktop GUI grounding evaluated locally on pinned public data with `be
 | **`dive-vision-0.8b` v2.5** (`dive-vision-0.8b`) | 621 MiB | **`66.0%`** (66/100) | 76.0% (38/50) | 56.0% (28/50) | 72.0% (18/25) | 56.0% (14/25) | 80.0% (20/25) | 56.0% (14/25) | 0.07453 | **450.6 ms** | **941.9 ms** |
 | **`dive-vision-0.8b` + Stage-2 zoom** (`--zoom-frac 0.35`) | 621 MiB | **`67.0%`** (67/100) | 74.0% (37/50) | **60.0%** (30/50) | 72.0% (18/25) | 56.0% (14/25) | 76.0% (19/25) | **64.0%** (16/25) | 0.08575 | 665.2 ms | 1,166.3 ms |
 
+### Full Desktop Pool (`desktop_all.jsonl`, `n=306`, same `llama-server` boot `:11486`, `0` errors)
+
+| Grounder (`Q4_K_M` GGUF) | Overall Hit | Text (`180`) | Icon (`126`) | macOS Text (`84`) | macOS Icon (`63`) | Win Text (`96`) | Win Icon (`63`) | Parsed | Mean L2 | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`Qwen3VL-4B-Instruct`** (full-frame) | **`87.58%`** (268/306) | **90.00%** (162/180) | **84.13%** (106/126) | **89.29%** (75/84) | **90.48%** (57/63) | **90.62%** (87/96) | 77.78% (49/63) | 288/306 | **0.04187** | **1,224.3 ms** | **6,277.8 ms** |
+| **`Qwen3VL-4B-Instruct` + Stage-2 zoom** (`--zoom-frac 0.35`) | 85.29% (261/306) | 88.33% (159/180) | 80.95% (102/126) | 86.90% (73/84) | 82.54% (52/63) | 89.58% (86/96) | **79.37%** (50/63) | 288/306 | 0.05012 | 1,765.5 ms | 7,197.2 ms |
+
+- **Paired full-pool result (`n=306`, identical `18/306` null indices in both):** `both_ok=253`, `both_miss=30`, **`fixed=8`**, **`broken=15`** (`McNemar exact p=0.2100`; Stage-1-hit mean L2 drift **`+0.00998`**, `n=268`). The apparent `+2.0 pp` gain seen on `desktop_strat100` (`n=100`, `p=0.7539`) **reversed to `-2.29 pp`** on the full pool (`macOS/icon` dropped `-7.94 pp`, mean L2 worsened `0.04187 -> 0.05012`, `p50` rose `+541.2 ms` / `+44.2%`). **Engineering decision:** keep `zoom_refine=False` as default for `Qwen3VL-4B-Instruct`.
+
 ## Tradeoff & Repro Notes
 
 - **`dive-vision-0.8b` runs `6.3x` faster (`450.6 ms` vs `2,822.1 ms` p50)** at `~1/5` the footprint (`621 MiB`), while **`Qwen3VL-4B-Instruct` leads accuracy by `+21 pp` overall** (`+30 pp` on small desktop icons).
@@ -59,6 +68,21 @@ python3 bench_screenspot.py \
   --profile dive-vision-0.8b \
   --timeout 30 \
   --out results_strat100_dive08b.json
+
+# Full 306-sample desktop pool ablation (single server on :11486, -c 4096 -ngl 99 --flash-attn on)
+python3 bench_screenspot.py \
+  --dataset /data/benchmarks/screenspot_v2/desktop_all.jsonl \
+  --endpoint http://127.0.0.1:11486 \
+  --profile qwen3vl-4b \
+  --timeout 45 \
+  --out results_all306_qwen3vl4b.json
+python3 bench_screenspot.py \
+  --dataset /data/benchmarks/screenspot_v2/desktop_all.jsonl \
+  --endpoint http://127.0.0.1:11486 \
+  --profile qwen3vl-4b \
+  --zoom-frac 0.35 \
+  --timeout 45 \
+  --out results_all306_qwen3vl4b_zoom35.json
 
 # Optional Stage-2 zoom crop comparison (server on :11483, add --zoom-frac 0.35)
 python3 bench_screenspot.py \
