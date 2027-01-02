@@ -858,3 +858,121 @@ def test_arena_hints_quarantined_from_planner_parsing_and_prompt_registry() -> N
     rb_prompt, rb_names = prompt_registry.build_desktop_system_prompt(profile="realtime-bench")
     assert "realtime_bench" in rb_names
     assert "watch_and_track" in rb_prompt
+
+
+@pytest.mark.asyncio
+async def test_stop_current_action_honors_arbitrary_reason_in_blind_mode_but_guards_arena() -> None:
+    """In blind mode stop_current_action interrupts active autonomous controllers without magic keywords."""
+    from seatbox._live_session_dispatch import execute_live_tool
+    from seatbox.live_protocols import _ToolCallEvent
+    from seatbox.live_session import LiveOmniConfig, LiveOmniSession
+
+    async def _run_case(*, prompt_profile: str, reason: str) -> tuple[dict[str, Any], list[str]]:
+        interrupts: list[str] = []
+        sent: list[dict[str, Any]] = []
+        running = {"on": True}
+
+        class _MockMotor:
+            def active_state(self) -> dict[str, Any]:
+                return {"running": running["on"], "job_id": "job-auto", "interrupt_count": len(interrupts)}
+
+            async def submit(self, steps: list[Any], **kwargs: Any) -> str:
+                return "job-auto"
+
+            async def interrupt(self, r: str = "") -> Any:
+                interrupts.append(r)
+                running["on"] = False
+                return SimpleNamespace(
+                    interrupted=True,
+                    job_id="job-auto",
+                    latency_ms=1.2,
+                    released=True,
+                    reason=r,
+                )
+
+        class _MockWS:
+            async def send(self, raw: str) -> None:
+                sent.append(json.loads(raw))
+
+        session = LiveOmniSession(
+            actor=FastActor(_MockSeat()),
+            config=LiveOmniConfig(
+                protocol="gemini_live",
+                model="gemini-4-live",
+                prompt_profile=prompt_profile,
+            ),
+            motor=_MockMotor(),  # type: ignore[arg-type]
+        )
+        session._active_reactive_job = ("job-auto", json.dumps(["watch_and_track"]))
+        stop_ev = asyncio.Event()
+        await execute_live_tool(
+            session,
+            _MockWS(),
+            _ToolCallEvent(call_id="stop-1", name="stop_current_action", args={"reason": reason}),
+            stop_ev,
+            stop_ev,
+        )
+        resp = sent[-1]["toolResponse"]["functionResponses"][0]["response"]
+        return resp, interrupts
+
+    # Blind mode: default/non-keyword and manual-sounding reasons must interrupt cleanly
+    for reason in ("model_stop", "wrong target", "manual switch to next control"):
+        resp, interrupts = await _run_case(prompt_profile="auto", reason=reason)
+        assert resp["ok"] is True
+        assert resp["interrupted"] is True, f"blind mode refused stop for reason={reason!r}: {resp}"
+        assert resp["released"] is True
+        assert interrupts == [reason]
+
+    # Arena mode: preserves guardrail against vague/manual stop reasons while honoring explicit stop
+    arena_guarded, arena_int_guarded = await _run_case(prompt_profile="realtime-bench", reason="model_stop")
+    assert arena_guarded["ok"] is True
+    assert arena_guarded["interrupted"] is False
+    assert arena_guarded["status"] == "already_running"
+    assert arena_int_guarded == []
+
+    arena_manual, arena_int_manual = await _run_case(prompt_profile="realtime-bench", reason="manual click abort")
+    assert arena_manual["ok"] is True
+    assert arena_manual["interrupted"] is False
+    assert arena_int_manual == []
+
+    arena_explicit, arena_int_explicit = await _run_case(prompt_profile="realtime-bench", reason="user_said_stop")
+    assert arena_explicit["ok"] is True
+    assert arena_explicit["interrupted"] is True
+    assert arena_int_explicit == ["user_said_stop"]
+
+
+@pytest.mark.parametrize(
+    "current_override,expected_substr",
+    [
+        ({"false_verified": -1}, "false_verified"),
+        ({"false_verified": float("nan")}, "false_verified"),
+        ({"false_verified": float("inf")}, "false_verified"),
+        ({"false_verified": "invalid"}, "false_verified"),
+        ({"false_verified": True}, "false_verified"),
+        ({"verified_rate": 1.5}, "verified_rate"),
+        ({"verified_rate": -0.1}, "verified_rate"),
+        ({"verified_rate": float("nan")}, "verified_rate"),
+        ({"verified_rate": float("-inf")}, "verified_rate"),
+        ({"verified_rate": "invalid"}, "verified_rate"),
+        ({"verified_rate": False}, "verified_rate"),
+        ({"false_verified_rate": -0.2}, "false_verified_rate"),
+        ({"suite": {"metrics": {"verified_completion_rate": 1.2}}}, "verified_completion_rate"),
+        ({"suite": {"metrics": {"false_completions_per_claimed_success": "bad"}}}, "false_completions_per_claimed_success"),
+        ({"verified_jobs": 12, "total_jobs": 10}, "verified_rate"),
+    ],
+)
+def test_compare_reports_rejects_malformed_verification_metrics(
+    current_override: dict[str, Any],
+    expected_substr: str,
+) -> None:
+    """compare_reports must fail closed (ok=False) on non-finite, negative, or out-of-range metrics."""
+    from bench_report import compare_reports
+
+    baseline = {"cap_p95_ms": 10.0, "verified_rate": 1.0, "false_verified": 0}
+    current = {"cap_p95_ms": 10.0, **current_override}
+    report = compare_reports(baseline, current)
+    assert report["ok"] is False, f"expected ok=False for {current_override!r}, got {report}"
+    assert report["verdict"] == "REGRESSION"
+    assert any(expected_substr in msg for msg in report["regressions"]), report["regressions"]
+    assert not any("dropped below minimum threshold" in msg for msg in report["regressions"]), report["regressions"]
+

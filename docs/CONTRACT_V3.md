@@ -109,14 +109,14 @@ Every `ActionRouter`, `ProcedureRunner`, `SeatboxAgent`, and `seatbox_batch` rec
 - `seatbox abort` — Trigger an instant `$XDG_RUNTIME_DIR/seatbox-abort` override (bindable to a Hyprland hotkey).
 - `seatbox do "<instruction>" [--profile desktop|realtime] [--mode live|dry_run|guide]` — Execute any command via `<1 ms` local grammar (0 LLM calls) or split-brain `ChunkPlanner`.
 - `seatbox bar [--profile desktop|realtime] [--mode live|dry_run|guide]` — Launch the floating dark-glass Wayland command & mid-flight steering bar.
-- `seatbox pip <wayland_display>` — Stream an isolated headless Sway seat in a floating PiP window.
-- `seatbox desktop [--offline-demo] [--show-models] [--export-html PATH]` — Launch the unified Seatbox Door 1 desktop overlay, offline demo, or model-tier setup.
-- `seatbox connect {claude-code,codex,opencode,cursor,antigravity,all}` — Configure Seatbox MCP integration for an agent host.
-- `seatbox control {abort,pause,resume,toggle-bar,toggle-pip,status}` — Sub-1 ms private Unix control socket commands for Hyprland binds.
-- `seatbox install-hypr-binds [--apply]` — Print or apply Hyprland floating-overlay rules and instant abort keybinds.
-- `seatbox providers` — Probe/manage BYO API and local CLI provider profiles.
-- `seatbox voice` — Local Whisper / `piper` voice status and transcription helpers.
-- `seatbox sessions` — List, inspect, export, or clear persistent session history.
-- `seatbox memory` — Query or prune FTS5/BM25 app memory entries.
-- `seatbox models` — List, install, verify, or remove pinned local grounder packs.
-- `seatbox bench-compare` — Compare saved benchmark JSON reports.
+- `seatbox pip <wayland_display>... [--width 640] [--height 440] [--fps 30.0]` — Open interactive Multi-Seat PiP Cockpit streaming one or more isolated headless Sway seats.
+- `seatbox desktop [--offline-demo] [--show-models] [--export-html PATH] [--profile desktop|realtime] [--mode live|dry_run|guide]` — Unified Seatbox desktop overlay, offline demo & model setup.
+- `seatbox connect {claude-code,codex,opencode,cursor,antigravity,all} [--dry-run] [--config-path PATH]` — Register seatbox stdio MCP server in a coding agent host config.
+- `seatbox control {abort,pause,resume,steer,status,toggle-bar,toggle-pip} [--text "..."]` — Send sub-1 ms command over private Seatbox control socket (for Hyprland binds).
+- `seatbox install-hypr-binds [--apply] [--config PATH]` — Print (or with `--apply`, install) Hyprland instant-abort & toggle keybinds.
+- `seatbox providers {list,models}` — Inspect detected CLIs, API presets, and saved profiles (`list`), or refresh chat models from an OpenAI-compatible base URL (`models <base_url> [--api-key-env ENV]`).
+- `seatbox voice {status}` — Show local STT (`faster-whisper` / HTTP Whisper), capture, and TTS readiness.
+- `seatbox sessions {list,search,resume}` — List recent sessions (`list [--limit 20]`), BM25 search past session turns (`search <query> [--limit 8]`), or show the latest session handoff preview (`resume`).
+- `seatbox memory {list,search,export}` — List saved UI facts (`list [--app CLASS]`), BM25 search facts (`search <query> [--app CLASS] [--limit 12]`), or export Markdown snapshots (`export [--out-dir DIR]`).
+- `seatbox models {list,install,verify,remove}` — Manage SHA-256-verified local Apache-2.0 GGUF grounder packs (`install|verify|remove <profile>`).
+- `seatbox bench-compare [--providers codex,agy,opencode] [--live]` — Benchmark Core Kernel token savings, warm BYOS turns, and local grounder latency.

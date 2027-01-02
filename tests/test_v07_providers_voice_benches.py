@@ -184,3 +184,141 @@ def test_grounder_profiles_and_benchmark_helpers(tmp_path: Path):
     )
     _, actions = agent.predict("export pdf", {"app_class": "calc", "window_title": "Calc"})
     assert actions == ["pyautogui.click(100, 200)"]
+
+
+def test_probe_model_connections_distinguishes_grounder_and_ollama(monkeypatch):
+    from seatbox.desktop_app import probe_model_connections
+
+    def _run_case(grounder_up: bool, ollama_up: bool):
+        def _fake_tcp(url: str, timeout_s: float = 0.2) -> bool:
+            if ":11480" in url:
+                return grounder_up
+            if ":11434" in url:
+                return ollama_up
+            return False
+
+        monkeypatch.setattr("seatbox.desktop_app._tcp_reachable", _fake_tcp)
+        opts = probe_model_connections(env={}, grounder_url="http://127.0.0.1:11480", ollama_url="http://127.0.0.1:11434")
+        return next(o for o in opts if o.id == "local_model")
+
+    ollama_only = _run_case(False, True)
+    assert ollama_only.ready is False
+    assert ollama_only.grounder_reachable is False
+    assert ollama_only.ollama_reachable is True
+    assert "Local vision endpoint reachable" not in ollama_only.status_label
+    assert "ollama" in ollama_only.status_label.lower()
+    assert "grounder" in ollama_only.status_label.lower()
+
+    grounder_only = _run_case(True, False)
+    assert grounder_only.ready is True
+    assert grounder_only.grounder_reachable is True
+    assert grounder_only.ollama_reachable is False
+    assert "grounder" in grounder_only.status_label.lower()
+
+    both_up = _run_case(True, True)
+    assert both_up.ready is True
+    assert both_up.grounder_reachable is True
+    assert both_up.ollama_reachable is True
+    assert both_up.status_label != ollama_only.status_label
+    assert both_up.status_label != grounder_only.status_label
+
+    both_down = _run_case(False, False)
+    assert both_down.ready is False
+    assert both_down.grounder_reachable is False
+    assert both_down.ollama_reachable is False
+    assert both_down.status_label == "No local model server running"
+
+
+def test_match_instant_voice_command_avoids_ordinary_speech_false_positives():
+    # Ordinary speech containing short directional/filler words must NOT fire
+    for phrase in (
+        "write it down",
+        "shut it down",
+        "down the hall",
+        "look it up",
+        "clean up",
+        "up next",
+        "hold on a second",
+        "please hold on",
+        "freeze the top row",
+        "don't stop",
+        "bus stop",
+        "para el informe",
+        "prices go down",
+        "sales go up",
+    ):
+        assert match_instant_voice_command(phrase) is None, f"unexpected match for {phrase!r}"
+
+    # Exact whole commands and explicit action-verb commands still match
+    assert match_instant_voice_command("down") == "scroll_down"
+    assert match_instant_voice_command("up") == "scroll_up"
+    assert match_instant_voice_command("hold on") == "stop"
+    assert match_instant_voice_command("freeze") == "stop"
+    assert match_instant_voice_command("para") == "stop"
+    assert match_instant_voice_command("scroll down") == "scroll_down"
+    assert match_instant_voice_command("scroll down a bit") == "scroll_down"
+    assert match_instant_voice_command("page down") == "scroll_down"
+    assert match_instant_voice_command("go down") == "scroll_down"
+    assert match_instant_voice_command("please scroll down") == "scroll_down"
+    assert match_instant_voice_command("scroll up") == "scroll_up"
+    assert match_instant_voice_command("page up") == "scroll_up"
+    assert match_instant_voice_command("go up") == "scroll_up"
+    assert match_instant_voice_command("Stop right now") == "stop"
+    assert match_instant_voice_command("cancel") == "stop"
+    assert match_instant_voice_command("close tab") == "close_tab"
+
+
+def test_voice_engine_speak_requires_piper_model_and_passes_raw_flags(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("SEATBOX_PIPER_MODEL", raising=False)
+    monkeypatch.setattr("seatbox.voice_engine.shutil.which", lambda name: f"/usr/bin/{name}" if name in ("piper", "pw-play") else None)
+
+    calls: list[tuple[list[str], bytes | None]] = []
+
+    def _fake_run(cmd, input=None, capture_output=True, timeout=10.0, check=False):
+        calls.append((list(cmd), input))
+        if Path(cmd[0]).name == "piper":
+            return SimpleNamespace(returncode=0, stdout=b"\x00\x01\x02\x03")
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr("seatbox.voice_engine.subprocess.run", _fake_run)
+
+    # Missing model -> explicit actionable error, no subprocess calls, no echo gate
+    eng_missing = LocalVoiceEngine(VoiceEngineConfig(enable_tts=True))
+    res_missing = eng_missing.speak("hello")
+    assert res_missing["ok"] is False
+    assert res_missing["error"] == "piper_model_missing"
+    assert calls == []
+    assert eng_missing.is_echo_gated(-32.0) is False
+
+    # Non-onnx path -> explicit error
+    bad_file = tmp_path / "voice.txt"
+    bad_file.write_text("not onnx", encoding="utf-8")
+    eng_bad = LocalVoiceEngine(VoiceEngineConfig(enable_tts=True, model_path=str(bad_file)))
+    res_bad = eng_bad.speak("hello")
+    assert res_bad["ok"] is False
+    assert res_bad["error"] == "piper_model_missing"
+    assert calls == []
+
+    # Valid .onnx with sidecar .onnx.json specifying 16000 Hz
+    model_file = tmp_path / "en_US-lessac-low.onnx"
+    model_file.write_bytes(b"FAKE_ONNX")
+    Path(f"{model_file}.json").write_text('{"audio": {"sample_rate": 16000}}', encoding="utf-8")
+    eng_ok = LocalVoiceEngine(VoiceEngineConfig(enable_tts=True, model_path=str(model_file)))
+    res_ok = eng_ok.speak("ready")
+    assert res_ok["ok"] is True
+    assert res_ok["sample_rate"] == 16000
+    assert calls[0][0] == ["/usr/bin/piper", "-m", str(model_file), "--output-raw"]
+    assert calls[1][0] == ["/usr/bin/pw-play", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"]
+    assert calls[1][1] == b"\x00\x01\x02\x03"
+
+    # Env var SEATBOX_PIPER_MODEL without sidecar JSON defaults to 22050 Hz
+    calls.clear()
+    model_env = tmp_path / "en_US-default.onnx"
+    model_env.write_bytes(b"FAKE_ONNX")
+    monkeypatch.setenv("SEATBOX_PIPER_MODEL", str(model_env))
+    eng_env = LocalVoiceEngine(VoiceEngineConfig(enable_tts=True))
+    res_env = eng_env.speak("done")
+    assert res_env["ok"] is True
+    assert res_env["sample_rate"] == 22050
+    assert calls[0][0] == ["/usr/bin/piper", "-m", str(model_env), "--output-raw"]
+    assert calls[1][0] == ["/usr/bin/pw-play", "--raw", "--rate", "22050", "--channels", "1", "--format", "s16", "-"]

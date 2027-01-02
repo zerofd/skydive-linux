@@ -1020,13 +1020,24 @@ def inspect_action_dict(
     if raw_url is None and atype in ("navigate", "open_url"):
         raw_url = action.get("target") or action.get("href")
     url_str = str(raw_url).strip() if raw_url is not None else ""
-    label = str(
-        action.get("label")
-        or action.get("target")
-        or action.get("text")
-        or action.get("value")
-        or ""
-    )
+    payload_fields: list[tuple[str, str]] = []
+    seen_fields: set[tuple[str, str]] = set()
+    for field_name in ("label", "target", "text", "value", "command", "cmd", "url"):
+        raw_val = action.get(field_name)
+        if not isinstance(raw_val, str) or not raw_val:
+            continue
+        field_eff_type = (
+            "type_text"
+            if atype == "text" or (atype == "terminal_run" and field_name in ("command", "cmd"))
+            else atype
+        )
+        key = (field_eff_type, raw_val)
+        if key not in seen_fields:
+            seen_fields.add(key)
+            payload_fields.append(key)
+    eff_type = "type_text" if atype == "text" else atype
+    if not payload_fields:
+        payload_fields.append((eff_type, ""))
     keys: str | list[str] = ""
     if atype in ("hotkey", "press", "key", "hold"):
         raw_keys = action.get("keys")
@@ -1036,13 +1047,18 @@ def inspect_action_dict(
             keys = [str(k) for k in raw_keys]
         elif raw_keys is not None:
             keys = str(raw_keys)
-    eff_type = "type_text" if atype == "text" else atype
-    return guard.inspect(
-        target_label=label,
-        action_type=eff_type,
-        active_app=active_app,
-        keys=keys,
-        url=url_str,
-        confidence=action.get("confidence"),
-        context=context,
-    )
+    last_verdict = SafetyVerdict(safe=True, risk_level="safe", action_type=eff_type, target_label="")
+    for idx, (field_eff_type, field_val) in enumerate(payload_fields):
+        verdict = guard.inspect(
+            target_label=field_val,
+            action_type=field_eff_type,
+            active_app=active_app,
+            keys=keys if idx == 0 else "",
+            url=url_str if idx == 0 else "",
+            confidence=action.get("confidence") if idx == 0 else None,
+            context=context,
+        )
+        if not verdict.safe:
+            return verdict
+        last_verdict = verdict
+    return last_verdict

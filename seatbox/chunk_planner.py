@@ -10,6 +10,7 @@ import os
 import tempfile as tempfile  # re-exported for monkeypatch compatibility
 import time
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import httpx
 
@@ -48,6 +49,7 @@ from .planner_transport import (
     pooled_client,
 )
 from .pointing import normalize_pointing_url
+from .policy import is_loopback_host, resolve_api_key, validate_api_endpoint
 from .prompt_registry import PromptProfile, build_desktop_system_prompt
 from .retry_utils import (
     clamp_rate_limit_cooldown as clamp_rate_limit_cooldown,
@@ -120,6 +122,7 @@ class ChunkPlanner:
         safety: ActionSafetyGuard | None = None,
         planner_url: str | None = None,
         planner_api_key: str | None = None,
+        allowed_api_hosts: tuple[str, ...] | None = None,
         planner_model: str | None = None,
         planner_cli: str | None = None,
         pointing_url: str | None = None,
@@ -167,8 +170,12 @@ class ChunkPlanner:
         self.overlay = overlay
         self.safety = safety or ActionSafetyGuard(review_mode="block")
         self.planner_url = planner_url or os.environ.get("SEATBOX_API_BASE") or os.environ.get("OPENAI_API_BASE") or ""
-        self.planner_api_key = (planner_api_key if planner_api_key is not None else
-                                os.environ.get("SEATBOX_API_KEY") or os.environ.get("OPENAI_API_KEY") or "")
+        self.allowed_api_hosts: tuple[str, ...] | None = allowed_api_hosts
+        if planner_api_key is not None:
+            self.planner_api_key = planner_api_key
+        else:
+            resolved_key = resolve_api_key(self.planner_url)
+            self.planner_api_key = "" if resolved_key == "local" else resolved_key
         self.planner_model = planner_model or os.environ.get("SEATBOX_MODEL") or ""
         self.planner_fallback_models: tuple[str, ...] = tuple(
             str(m).strip() for m in (planner_fallback_models or ()) if str(m).strip()
@@ -312,6 +319,13 @@ class ChunkPlanner:
         """Fast single-frame semantic JSON classification for async reactive cue controllers."""
         endpoint = normalize_pointing_url(self.planner_url) if self.planner_url else ""
         if not endpoint or not jpeg_bytes:
+            return None
+        ep_ok, _ep_err = validate_api_endpoint(endpoint, self.allowed_api_hosts)
+        if not ep_ok:
+            return None
+        parsed_ep = urlparse(endpoint)
+        ep_host = (parsed_ep.hostname or "").lower()
+        if self.planner_api_key and parsed_ep.scheme.lower() == "http" and not is_loopback_host(ep_host):
             return None
         http = self._session or self._http_client
         if http is None:

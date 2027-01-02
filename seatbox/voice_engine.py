@@ -11,6 +11,8 @@ Design:
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -29,12 +31,12 @@ INSTANT_VOICE_COMMANDS: dict[str, tuple[str, ...]] = {
         "توقف", "إلغاء", "停止", "取消", "算了", "থামো", "روکو", "dừng lại", "hủy",
     ),
     "scroll_down": (
-        "scroll down", "page down", "down",
+        "scroll down", "page down", "go down", "down",
         "baja", "desplaza abajo", "descends", "scroll runter",
         "انزل لتحت", "往下滑", "向下滚动", "নিচে নামো", "نیچے کرو", "cuộn xuống",
     ),
     "scroll_up": (
-        "scroll up", "page up", "up",
+        "scroll up", "page up", "go up", "up",
         "sube", "remonte", "scroll hoch",
         "اطلع لفوق", "往上滑", "向上滚动", "উপরে ওঠো", "اوپر کرو", "cuộn lên",
     ),
@@ -43,6 +45,17 @@ INSTANT_VOICE_COMMANDS: dict[str, tuple[str, ...]] = {
         "أغلق التبويب", "关闭标签页", "ট্যাব বন্ধ", "ٹیب بند", "đóng tab",
     ),
 }
+
+# Short directional/filler/ambiguous phrases must match the whole utterance only.
+_EXACT_ONLY_PHRASES: frozenset[str] = frozenset({
+    "down", "up", "hold on", "freeze", "para", "baja", "sube", "算了",
+})
+
+# Verb+direction phrases that appear naturally at the end of ordinary sentences
+# (e.g. "prices go down", "sales go up") match exact or prefix only, not suffix.
+_PREFIX_ONLY_MULTI_WORD: frozenset[str] = frozenset({
+    "go down", "go up",
+})
 
 _PUNCT_RE = re.compile(r"[^\w\s\u0600-\u06FF\u0980-\u09FF\u4E00-\u9FFF]+", re.UNICODE)
 
@@ -57,10 +70,19 @@ def match_instant_voice_command(text: str) -> str | None:
     norm = _normalize_phrase(text)
     if not norm:
         return None
+    norm_no_polite = norm[7:] if norm.startswith("please ") else norm
     for action, phrases in INSTANT_VOICE_COMMANDS.items():
         for raw_phrase in phrases:
             phrase = _normalize_phrase(raw_phrase)
-            if phrase and (norm == phrase or norm.startswith(phrase + " ") or norm.endswith(" " + phrase)):
+            if not phrase:
+                continue
+            if norm == phrase:
+                return action
+            if phrase in _EXACT_ONLY_PHRASES:
+                continue
+            if norm_no_polite == phrase or norm_no_polite.startswith(phrase + " "):
+                return action
+            if " " in phrase and phrase not in _PREFIX_ONLY_MULTI_WORD and norm_no_polite.endswith(" " + phrase):
                 return action
     return None
 
@@ -103,6 +125,8 @@ class VoiceEngineConfig:
     whisper_url: str = DEFAULT_WHISPER_URL
     enable_tts: bool = False
     echo_gate_db: float = -38.0
+    model_path: str = ""
+    piper_sample_rate: int = 22050
 
 
 class LocalVoiceEngine:
@@ -175,6 +199,28 @@ class LocalVoiceEngine:
             return res
         return {"ok": False, "text": "", "error": "no_voice_backend_available"}
 
+    def _resolve_piper_model(self) -> Path | None:
+        raw = str(self.config.model_path or os.environ.get("SEATBOX_PIPER_MODEL") or "").strip()
+        if not raw:
+            return None
+        path = Path(raw).expanduser()
+        if path.suffix.lower() != ".onnx" or not path.is_file():
+            return None
+        return path
+
+    @staticmethod
+    def _read_piper_sample_rate(model_path: Path, default_sr: int = 22050) -> int:
+        meta_path = Path(f"{model_path}.json")
+        if meta_path.is_file():
+            try:
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+                sr = int((data.get("audio") or {}).get("sample_rate") or 0)
+                if 8000 <= sr <= 96000:
+                    return sr
+            except (OSError, ValueError, TypeError):
+                pass
+        return int(default_sr)
+
     def speak(self, text: str) -> dict[str, Any]:
         """Optional short local status readout via `piper` piped to `pw-play`/`aplay` (no-op unless `enable_tts=True`)."""
         if not self.config.enable_tts:
@@ -184,22 +230,51 @@ class LocalVoiceEngine:
             return {"ok": False, "skipped": True, "reason": "empty_text"}
         piper = shutil.which("piper")
         player = shutil.which("pw-play") or shutil.which("aplay")
-        if piper and player:
-            est_dur = max(0.6, min(8.0, len(clean) * 0.065))
-            self.mark_tts_speaking(est_dur)
-            try:
-                p = subprocess.run(
-                    [piper, "--output-raw"],
-                    input=clean.encode("utf-8"),
-                    capture_output=True,
-                    timeout=10.0,
-                    check=False,
-                )
-                if p.returncode != 0 or not p.stdout:
-                    return {"ok": False, "backend": "piper", "bytes": len(p.stdout), "error": "piper_failed"}
-                play_cmd = [player, "-"] if Path(player).name == "pw-play" else [player, "-q", "-f", "S16_LE", "-r", "22050", "-c", "1"]
-                pr = subprocess.run(play_cmd, input=p.stdout, capture_output=True, timeout=15.0, check=False)
-                return {"ok": pr.returncode == 0, "backend": "piper", "player": Path(player).name, "bytes": len(p.stdout)}
-            except Exception as exc:
-                return {"ok": False, "error": f"tts_error:{type(exc).__name__}"}
-        return {"ok": False, "skipped": True, "reason": "tts_backend_unavailable"}
+        if not (piper and player):
+            return {"ok": False, "skipped": True, "reason": "tts_backend_unavailable"}
+        model_path = self._resolve_piper_model()
+        if model_path is None:
+            return {
+                "ok": False,
+                "backend": "piper",
+                "error": "piper_model_missing",
+                "hint": "Set SEATBOX_PIPER_MODEL=/path/to/voice.onnx or VoiceEngineConfig(model_path='/path/to/voice.onnx').",
+            }
+        sample_rate = self._read_piper_sample_rate(model_path, self.config.piper_sample_rate)
+        est_dur = max(0.6, min(8.0, len(clean) * 0.065))
+        self.mark_tts_speaking(est_dur)
+        try:
+            p = subprocess.run(
+                [piper, "-m", str(model_path), "--output-raw"],
+                input=clean.encode("utf-8"),
+                capture_output=True,
+                timeout=10.0,
+                check=False,
+            )
+            if p.returncode != 0 or not p.stdout:
+                return {"ok": False, "backend": "piper", "bytes": len(p.stdout), "error": "piper_failed"}
+            if Path(player).name == "pw-play":
+                play_cmd = [
+                    player,
+                    "--raw",
+                    "--rate",
+                    str(sample_rate),
+                    "--channels",
+                    "1",
+                    "--format",
+                    "s16",
+                    "-",
+                ]
+            else:
+                play_cmd = [player, "-q", "-f", "S16_LE", "-r", str(sample_rate), "-c", "1"]
+            pr = subprocess.run(play_cmd, input=p.stdout, capture_output=True, timeout=15.0, check=False)
+            return {
+                "ok": pr.returncode == 0,
+                "backend": "piper",
+                "player": Path(player).name,
+                "model": str(model_path),
+                "sample_rate": sample_rate,
+                "bytes": len(p.stdout),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"tts_error:{type(exc).__name__}"}

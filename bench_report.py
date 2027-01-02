@@ -139,6 +139,65 @@ def extract_metrics(data: dict[str, Any]) -> dict[str, float | None]:
     }
 
 
+def _validate_verification_metrics(
+    data: dict[str, Any],
+    metrics: dict[str, float | None],
+    *,
+    label: str,
+) -> list[str]:
+    """Return error strings for malformed, non-finite, or out-of-range verification metrics."""
+    errors: list[str] = []
+    suite = data.get("suite") if isinstance(data.get("suite"), dict) else {}
+    s_metrics = suite.get("metrics") if isinstance(suite.get("metrics"), dict) else {}
+
+    def _check_raw(raw: Any, field: str, *, min_val: float, max_val: float | None = None) -> None:
+        if raw is None:
+            return
+        if isinstance(raw, bool):
+            errors.append(f"Invalid {label} {field}={raw!r} (must be a finite number).")
+            return
+        try:
+            f = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            errors.append(f"Invalid {label} {field}={raw!r} (must be a finite number).")
+            return
+        if not math.isfinite(f):
+            errors.append(f"Invalid {label} {field}={raw!r} (must be finite).")
+            return
+        if f < min_val or (max_val is not None and f > max_val):
+            if max_val is not None:
+                errors.append(f"Invalid {label} {field}={f} (must be within [{min_val}, {max_val}]).")
+            else:
+                errors.append(f"Invalid {label} {field}={f} (must be >= {min_val}).")
+
+    for container, key, field in (
+        (data, "false_verified", "false_verified"),
+        (data, "false_verified_rate", "false_verified_rate"),
+        (s_metrics, "false_completions_per_claimed_success", "suite.metrics.false_completions_per_claimed_success"),
+    ):
+        if key in container:
+            _check_raw(container[key], field, min_val=0.0)
+
+    for container, key, field in (
+        (data, "verified_rate", "verified_rate"),
+        (s_metrics, "verified_completion_rate", "suite.metrics.verified_completion_rate"),
+    ):
+        if key in container:
+            _check_raw(container[key], field, min_val=0.0, max_val=1.0)
+
+    vr = metrics.get("verified_rate")
+    if vr is not None and (not math.isfinite(vr) or vr < 0.0 or vr > 1.0):
+        if not any(f"Invalid {label} verified_rate=" in e for e in errors):
+            errors.append(f"Invalid {label} verified_rate={vr} (must be within [0.0, 1.0]).")
+
+    fv = metrics.get("false_verified")
+    if fv is not None and (not math.isfinite(fv) or fv < 0.0):
+        if not any(f"Invalid {label} false_verified=" in e for e in errors):
+            errors.append(f"Invalid {label} false_verified={fv} (must be >= 0.0).")
+
+    return errors
+
+
 def compare_reports(
     baseline_data: dict[str, Any],
     current_data: dict[str, Any],
@@ -150,7 +209,10 @@ def compare_reports(
     base = extract_metrics(baseline_data)
     cur = extract_metrics(current_data)
     rows: list[dict[str, Any]] = []
-    regressions: list[str] = []
+    regressions: list[str] = [
+        *_validate_verification_metrics(baseline_data, base, label="baseline"),
+        *_validate_verification_metrics(current_data, cur, label="current"),
+    ]
 
     for key, label, direction in METRICS:
         b = base.get(key)
@@ -183,11 +245,14 @@ def compare_reports(
                 )
 
         # Verified rate gate
-        if key == "verified_rate" and c is not None and c < min_verified_rate:
-            status = "REGRESSION"
-            regressions.append(
-                f"REGRESSION: verified_rate {c:.4f} dropped below minimum threshold {min_verified_rate:.4f}"
-            )
+        if key == "verified_rate" and c is not None:
+            if not math.isfinite(c) or c < 0.0 or c > 1.0:
+                status = "INVALID"
+            elif c < min_verified_rate:
+                status = "REGRESSION"
+                regressions.append(
+                    f"REGRESSION: verified_rate {c:.4f} dropped below minimum threshold {min_verified_rate:.4f}"
+                )
 
         rows.append({
             "key": key,

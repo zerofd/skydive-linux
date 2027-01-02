@@ -191,6 +191,17 @@ class FastActor:
         self._frame_seq += 1
         return fid
 
+    def _uses_mock_transport(self, url: str) -> bool:
+        if self._http_client is None:
+            return False
+        transport_for_url = getattr(self._http_client, "_transport_for_url", None)
+        if callable(transport_for_url):
+            try:
+                return isinstance(transport_for_url(httpx.URL(url)), httpx.MockTransport)
+            except (httpx.InvalidURL, TypeError, ValueError):
+                pass
+        return isinstance(getattr(self._http_client, "_transport", None), httpx.MockTransport)
+
     async def _ensure_local_grounder_if_needed(self) -> None:
         """Lazy-start local RX 6600 Vulkan grounder (:11480) on first visual miss with idle VRAM TTL."""
         from urllib.parse import urlsplit
@@ -204,7 +215,7 @@ class FastActor:
         if host not in ("127.0.0.1", "localhost"):
             return
         touch_grounder_activity(port)
-        if not self.auto_start_grounder or self._http_client is not None or self._grounder_boot_attempted:
+        if not self.auto_start_grounder or self._grounder_boot_attempted or self._uses_mock_transport(url):
             return
         self._grounder_boot_attempted = True
         try:

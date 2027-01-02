@@ -209,6 +209,11 @@ def create_app(
             return str(aw.get("class") or aw.get("initialClass") or "").strip()
         return ""
 
+    def _ax_nodes_for(rt: SeatboxRuntime) -> Any:
+        ax = getattr(rt, "ax", None)
+        fn = getattr(ax, "all_nodes", None)
+        return fn() if callable(fn) else ()
+
     @app.get("/frame.jpg")
     async def get_frame(
         request: Request,
@@ -241,6 +246,7 @@ def create_app(
                 f.jpeg_bytes,
                 src_size=(f.src_width, f.src_height),
                 hypr=getattr(rt.client, "hypr", None),
+                ax_nodes=_ax_nodes_for(rt),
                 policy=getattr(rt.executor, "policy", None),
                 quality=quality,
                 fail_closed=True,
@@ -403,6 +409,7 @@ def create_app(
                         f.jpeg_bytes,
                         src_size=(f.src_width, f.src_height),
                         hypr=getattr(rt.client, "hypr", None),
+                        ax_nodes=_ax_nodes_for(rt),
                         policy=getattr(rt.executor, "policy", None),
                         quality=75,
                         fail_closed=True,
@@ -478,6 +485,7 @@ def create_app(
                             f.jpeg_bytes,
                             src_size=(f.src_width, f.src_height),
                             hypr=getattr(rt.client, "hypr", None),
+                            ax_nodes=_ax_nodes_for(rt),
                             policy=getattr(rt.executor, "policy", None),
                             quality=snap_quality,
                             fail_closed=True,

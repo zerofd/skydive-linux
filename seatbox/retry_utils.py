@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 DEFAULT_COOLDOWN_MIN_S = 8.0
 DEFAULT_COOLDOWN_MAX_S = 30.0
+DEFAULT_RETRY_AFTER_MAX_S = 300.0
 DEFAULT_COOLDOWN_FALLBACK_S = 12.0
 DEFAULT_TRANSIENT_COOLDOWN_S = 8.0
 DEFAULT_WAIT_MIN_S = 0.5
@@ -62,10 +63,22 @@ def jittered_backoff(base_s: float, *, low: float = 0.75, high: float = 1.25) ->
     return max(0.0, float(base_s) * random.uniform(low, high))
 
 
-def clamp_rate_limit_cooldown(parsed_retry_after: float | None) -> float:
-    """Compute a bounded model cooldown duration in seconds after HTTP 429."""
-    if parsed_retry_after is not None:
-        return min(DEFAULT_COOLDOWN_MAX_S, max(DEFAULT_COOLDOWN_MIN_S, parsed_retry_after))
+def clamp_rate_limit_cooldown(
+    parsed_retry_after: float | None,
+    *,
+    min_s: float = DEFAULT_COOLDOWN_MIN_S,
+    max_s: float = DEFAULT_COOLDOWN_MAX_S,
+) -> float:
+    """Compute a bounded model cooldown duration in seconds after HTTP 429.
+
+    Callers honoring an explicit server-sent ``Retry-After`` header can pass
+    ``max_s=DEFAULT_RETRY_AFTER_MAX_S`` while keeping the default 30 s cap for
+    backwards compatibility.
+    """
+    eff_min = max(0.0, float(min_s))
+    eff_max = max(eff_min, float(max_s))
+    if parsed_retry_after is not None and math.isfinite(parsed_retry_after):
+        return min(eff_max, max(eff_min, float(parsed_retry_after)))
     return DEFAULT_COOLDOWN_FALLBACK_S
 
 

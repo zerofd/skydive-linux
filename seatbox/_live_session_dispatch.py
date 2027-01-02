@@ -425,7 +425,7 @@ async def execute_live_tool(
                     "stuck",
                 )
             )
-            if active_is_auto and not explicit_stop:
+            if session.config.is_arena_profile and active_is_auto and not explicit_stop:
                 response = {
                     "ok": True,
                     "interrupted": False,

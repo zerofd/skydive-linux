@@ -108,6 +108,20 @@ GROUNDER_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 _PAIR_RE = re.compile(r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]|\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+_DIVE_RIL_CLICK_RE = re.compile(r"(?:click|dbl|rclick|annotate)!\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)")
+_DIVE_RIL_BARE_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)")
+_DIVE_VERB_PREFIX_RE = re.compile(r"^[ \t]*[a-z_][a-z0-9_]*!", re.IGNORECASE)
+
+
+def _parse_dive_ril_point(raw_text: str) -> tuple[float, float] | None:
+    """Strictly parse a Dive-Vision RIL click/annotate coordinate or bare `x,y` in `0..1000`."""
+    m = _DIVE_RIL_CLICK_RE.fullmatch(raw_text) or _DIVE_RIL_BARE_RE.fullmatch(raw_text)
+    if not m:
+        return None
+    rx, ry = float(m.group(1)), float(m.group(2))
+    if not (0.0 <= rx <= 1000.0 and 0.0 <= ry <= 1000.0):
+        return None
+    return (round(rx / 1000.0, 5), round(ry / 1000.0, 5))
 
 
 def parse_grounder_point(raw_text: str, *, profile: str = "qwen3vl-2b") -> tuple[float, float] | None:
@@ -115,8 +129,23 @@ def parse_grounder_point(raw_text: str, *, profile: str = "qwen3vl-2b") -> tuple
     txt = str(raw_text or "").strip()
     if not txt:
         return None
-    spec = GROUNDER_PROFILES.get(str(profile or "").strip().lower(), GROUNDER_PROFILES["qwen3vl-2b"])
+    prof_key = str(profile or "").strip().lower()
+    spec = GROUNDER_PROFILES.get(prof_key, GROUNDER_PROFILES["qwen3vl-2b"])
     default_scale = float(spec.get("coord_scale") or 1000.0)
+
+    if prof_key == "dive-vision-0.8b":
+        has_guillemet = "«" in txt or "»" in txt
+        if has_guillemet:
+            if not (txt.startswith("«") and txt.endswith("»")):
+                return None
+            inner = txt[1:-1].strip()
+            if "«" in inner or "»" in inner:
+                return None
+            return _parse_dive_ril_point(inner)
+        if _DIVE_VERB_PREFIX_RE.match(txt) or _DIVE_RIL_BARE_RE.fullmatch(txt):
+            return _parse_dive_ril_point(txt)
+        if "!" in txt and not (txt.startswith("{") and txt.endswith("}")):
+            return None
 
     x: float | None = None
     y: float | None = None
@@ -291,14 +320,22 @@ def resolve_grounder_paths(*, model_tier: str = "2b", profile: str = "") -> dict
         mmproj = os.environ.get("SEATBOX_GROUNDER_MMPROJ_PATH") or str(mmproj_default)
         return {"llama_bin": llama_bin, "model": model, "mmproj": mmproj, "tier": prof_name, "alias": str(spec["alias"])}
     tier = str(model_tier or os.environ.get("SEATBOX_GROUNDER_TIER", "2b")).strip().lower()
+    tier_profile = "qwen3vl-4b" if tier == "4b" else "qwen3vl-2b"
     base_model = Path(DEFAULT_4B_MODEL_PATH if tier == "4b" else DEFAULT_MODEL_PATH)
     base_mmproj = Path(DEFAULT_4B_MMPROJ_PATH if tier == "4b" else DEFAULT_MMPROJ_PATH)
-    dyn_model = models_root / base_model.name
-    dyn_mmproj = models_root / base_mmproj.name
-    default_model = str(dyn_model) if dyn_model.is_file() else str(base_model)
-    default_mmproj = str(dyn_mmproj) if dyn_mmproj.is_file() else str(base_mmproj)
-    model = os.environ.get("SEATBOX_GROUNDER_MODEL_PATH") or default_model
-    mmproj = os.environ.get("SEATBOX_GROUNDER_MMPROJ_PATH") or default_mmproj
+    model_default = base_model
+    mmproj_default = base_mmproj
+    # Honor dynamic SEATBOX_MODELS_DIR (flat or <profile>/ layout from model_manager.py).
+    for cand in (models_root / base_model.name, models_root / tier_profile / base_model.name):
+        if cand.is_file():
+            model_default = cand
+            break
+    for cand in (models_root / base_mmproj.name, models_root / tier_profile / base_mmproj.name):
+        if cand.is_file():
+            mmproj_default = cand
+            break
+    model = os.environ.get("SEATBOX_GROUNDER_MODEL_PATH") or str(model_default)
+    mmproj = os.environ.get("SEATBOX_GROUNDER_MMPROJ_PATH") or str(mmproj_default)
     alias = "qwen3-vl:4b-instruct" if tier == "4b" else DEFAULT_ALIAS
     return {"llama_bin": llama_bin, "model": model, "mmproj": mmproj, "tier": tier, "alias": alias}
 

@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import urlparse
 
 import httpx
 
@@ -24,6 +25,7 @@ from .planner_parsing import (
 )
 from .planner_transport import ThinkingStallError, ThinkingStallGuard
 from .pointing import normalize_pointing_url
+from .policy import is_loopback_host, validate_api_endpoint
 from .retry_utils import (
     clamp_rate_limit_cooldown,
     clamp_transient_cooldown,
@@ -375,6 +377,13 @@ async def plan_chunk_with_llm(
         else ""
     )
     recall_img_num = 3 if strip_uri else 2
+    ep_ok, ep_err = validate_api_endpoint(endpoint, getattr(planner, "allowed_api_hosts", None))
+    if not ep_ok:
+        return None, ep_err, "chunk_planner", 0, 0, False
+    parsed_ep = urlparse(endpoint)
+    ep_host = (parsed_ep.hostname or "").lower()
+    if planner.planner_api_key and parsed_ep.scheme.lower() == "http" and not is_loopback_host(ep_host):
+        return None, f"insecure_api_endpoint_with_key:{ep_host}", "chunk_planner", 0, 0, False
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if planner.planner_api_key:
         headers["Authorization"] = f"Bearer {planner.planner_api_key}"

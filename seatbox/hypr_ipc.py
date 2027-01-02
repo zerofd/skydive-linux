@@ -35,7 +35,7 @@ class HyprIPC:
         return name.strip(), data.strip()
 
     def query(self, cmd: str) -> str:
-        if not self.available:
+        if not self.available or not self.sock_path:
             return ""
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(0.5)

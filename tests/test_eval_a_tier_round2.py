@@ -780,3 +780,195 @@ def test_model_packs_includes_verified_qwen3vl_4b_and_no_unverified_showui() -> 
     assert by_name["mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"]["sha256"] == "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d"
     assert by_name["mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"]["bytes"] == 453974304
     assert "showui-2b" not in MODEL_PACKS
+
+
+def test_resolve_grounder_paths_searches_profile_subdir_for_default_tiers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from seatbox import grounder_server as gs
+
+    monkeypatch.setenv("SEATBOX_MODELS_DIR", str(tmp_path))
+    monkeypatch.delenv("SEATBOX_GROUNDER_PROFILE", raising=False)
+    monkeypatch.delenv("SEATBOX_GROUNDER_MODEL_PATH", raising=False)
+    monkeypatch.delenv("SEATBOX_GROUNDER_MMPROJ_PATH", raising=False)
+    monkeypatch.delenv("SEATBOX_GROUNDER_TIER", raising=False)
+
+    d2 = tmp_path / "qwen3vl-2b"
+    d2.mkdir()
+    m2 = d2 / "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+    p2 = d2 / "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
+    m2.write_bytes(b"m2")
+    p2.write_bytes(b"p2")
+
+    d4 = tmp_path / "qwen3vl-4b"
+    d4.mkdir()
+    m4 = d4 / "Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+    p4 = d4 / "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"
+    m4.write_bytes(b"m4")
+    p4.write_bytes(b"p4")
+
+    res2 = gs.resolve_grounder_paths(model_tier="2b")
+    assert res2["tier"] == "2b"
+    assert res2["alias"] == "qwen3-vl:2b-instruct"
+    assert res2["model"] == str(m2)
+    assert res2["mmproj"] == str(p2)
+
+    res4 = gs.resolve_grounder_paths(model_tier="4b")
+    assert res4["tier"] == "4b"
+    assert res4["alias"] == "qwen3-vl:4b-instruct"
+    assert res4["model"] == str(m4)
+    assert res4["mmproj"] == str(p4)
+
+    # Flat layout still takes precedence when present.
+    flat_m2 = tmp_path / "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+    flat_m2.write_bytes(b"flat")
+    res2_flat = gs.resolve_grounder_paths(model_tier="2b")
+    assert res2_flat["model"] == str(flat_m2)
+    assert res2_flat["mmproj"] == str(p2)
+
+
+def test_parse_grounder_point_dive_vision_ril_strict() -> None:
+    from seatbox.grounder_server import parse_grounder_point
+
+    assert parse_grounder_point("click!504,102", profile="dive-vision-0.8b") == (0.504, 0.102)
+    assert parse_grounder_point("«click!504,102»", profile="dive-vision-0.8b") == (0.504, 0.102)
+    assert parse_grounder_point("dbl!250,750", profile="dive-vision-0.8b") == (0.25, 0.75)
+    assert parse_grounder_point("rclick!100,200", profile="dive-vision-0.8b") == (0.1, 0.2)
+    assert parse_grounder_point("annotate!500,250", profile="dive-vision-0.8b") == (0.5, 0.25)
+    assert parse_grounder_point("504,102", profile="dive-vision-0.8b") == (0.504, 0.102)
+    assert parse_grounder_point("«428,209»", profile="dive-vision-0.8b") == (0.428, 0.209)
+    assert parse_grounder_point("click!1,1", profile="dive-vision-0.8b") == (0.001, 0.001)
+    assert parse_grounder_point("click!0,1000", profile="dive-vision-0.8b") == (0.0, 1.0)
+
+    for bad in (
+        'type!"(100,200)"',
+        "type!hello",
+        "scroll!down,3",
+        "key!ctrl+c",
+        'open!"https://example.com/?a=(100,200)"',
+        "«noop!»",
+        "notclick!100,200",
+        "do not click!100,200 here",
+        "click!504,102 extra",
+        "«click!504,102",
+        "click!504,102»",
+        "«504,102",
+        "504,102»",
+        "««click!504,102»»",
+        "«504,102 extra»",
+        "click!1001,500",
+        "click!-1,500",
+        "9999,10",
+        "-5,10",
+    ):
+        assert parse_grounder_point(bad, profile="dive-vision-0.8b") is None, f"expected None for {bad!r}"
+
+    # Existing qwen3vl JSON/point parsing and abstention remain intact.
+    assert parse_grounder_point('{"found": true, "point": [500, 250]}', profile="qwen3vl-2b") == (0.5, 0.25)
+    assert parse_grounder_point('{"found": false}', profile="qwen3vl-2b") is None
+    assert parse_grounder_point("click!504,102", profile="qwen3vl-2b") is None
+    assert parse_grounder_point('{"found": true, "point": [500, 250]}', profile="dive-vision-0.8b") == (0.5, 0.25)
+    assert parse_grounder_point('{"found": false}', profile="dive-vision-0.8b") is None
+
+
+@pytest.mark.asyncio
+async def test_fast_actor_auto_starts_grounder_with_shared_real_http_client_not_mock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    from seatbox import grounder_server as gs
+    from seatbox.fast_actor import FastActor
+
+    calls: list[tuple[str, int, float]] = []
+
+    def _fake_ensure(*, host: str = "", port: int = 0, idle_ttl_s: float = 0.0, **_kw: object) -> dict[str, object]:
+        calls.append((host, port, idle_ttl_s))
+        return {"ok": True, "already_running": True}
+
+    monkeypatch.setattr(gs, "ensure_grounder_running", _fake_ensure)
+    monkeypatch.setattr(gs, "touch_grounder_activity", lambda _port=0: 1.0)
+    dummy_client = SimpleNamespace(width=1280, height=720)
+
+    # Real shared AsyncClient (e.g. from ChunkPlanner) must still trigger local grounder check.
+    async with httpx.AsyncClient() as real_http:
+        actor = FastActor(
+            dummy_client,
+            pointing_url="http://127.0.0.1:11480",
+            http_client=real_http,
+            auto_start_grounder=True,
+        )
+        await actor._ensure_local_grounder_if_needed()
+    assert calls == [("127.0.0.1", 11480, 300.0)]
+
+    # MockTransport must suppress spawning llama-server during unit tests.
+    calls.clear()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200))) as mock_http:
+        actor_mock = FastActor(
+            dummy_client,
+            pointing_url="http://127.0.0.1:11480",
+            http_client=mock_http,
+            auto_start_grounder=True,
+        )
+        await actor_mock._ensure_local_grounder_if_needed()
+    assert calls == []
+
+    # Mounted MockTransport for the loopback grounder URL must also suppress auto-start.
+    calls.clear()
+    async with httpx.AsyncClient(
+        mounts={"http://127.0.0.1:11480": httpx.MockTransport(lambda _r: httpx.Response(200))}
+    ) as mounted_mock:
+        actor_mounted = FastActor(
+            dummy_client,
+            pointing_url="http://127.0.0.1:11480",
+            http_client=mounted_mock,
+            auto_start_grounder=True,
+        )
+        await actor_mounted._ensure_local_grounder_if_needed()
+    assert calls == []
+
+    # Mounted MockTransport for an unrelated remote host must NOT block loopback grounder check.
+    calls.clear()
+    async with httpx.AsyncClient(
+        mounts={"https://api.example.com": httpx.MockTransport(lambda _r: httpx.Response(200))}
+    ) as remote_mock:
+        actor_remote_mock = FastActor(
+            dummy_client,
+            pointing_url="http://127.0.0.1:11480",
+            http_client=remote_mock,
+            auto_start_grounder=True,
+        )
+        await actor_remote_mock._ensure_local_grounder_if_needed()
+    assert calls == [("127.0.0.1", 11480, 300.0)]
+
+
+def test_clamp_rate_limit_cooldown_supports_higher_retry_after_cap() -> None:
+    from seatbox import retry_utils
+
+    assert retry_utils.clamp_rate_limit_cooldown(None) == retry_utils.DEFAULT_COOLDOWN_FALLBACK_S
+    assert retry_utils.clamp_rate_limit_cooldown(120.0) == retry_utils.DEFAULT_COOLDOWN_MAX_S
+    assert retry_utils.clamp_rate_limit_cooldown(3600.0) == retry_utils.DEFAULT_COOLDOWN_MAX_S
+
+    assert retry_utils.DEFAULT_RETRY_AFTER_MAX_S == 300.0
+    assert (
+        retry_utils.clamp_rate_limit_cooldown(120.0, max_s=retry_utils.DEFAULT_RETRY_AFTER_MAX_S)
+        == 120.0
+    )
+    assert (
+        retry_utils.clamp_rate_limit_cooldown(3600.0, max_s=retry_utils.DEFAULT_RETRY_AFTER_MAX_S)
+        == 300.0
+    )
+    assert (
+        retry_utils.clamp_rate_limit_cooldown(2.0, max_s=retry_utils.DEFAULT_RETRY_AFTER_MAX_S)
+        == retry_utils.DEFAULT_COOLDOWN_MIN_S
+    )
+    assert (
+        retry_utils.clamp_rate_limit_cooldown(float("nan"), max_s=retry_utils.DEFAULT_RETRY_AFTER_MAX_S)
+        == retry_utils.DEFAULT_COOLDOWN_FALLBACK_S
+    )
+    assert (
+        retry_utils.clamp_rate_limit_cooldown(float("inf"), max_s=retry_utils.DEFAULT_RETRY_AFTER_MAX_S)
+        == retry_utils.DEFAULT_COOLDOWN_FALLBACK_S
+    )

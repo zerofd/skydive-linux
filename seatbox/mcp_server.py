@@ -9,6 +9,7 @@ import math
 import os
 import sys
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -22,7 +23,14 @@ from .contracts import make_batch_result
 from .fast_actor import ActorStep, FastActor
 from .input_guard import UserInputConflict
 from .overlay import OverlayClient
-from .policy import resolve_live_api_key, validate_live_ws_endpoint
+from .pointing import normalize_pointing_url
+from .policy import (
+    is_loopback_host,
+    resolve_api_key,
+    resolve_live_api_key,
+    validate_api_endpoint,
+    validate_live_ws_endpoint,
+)
 from .privacy_mask import PrivacyRedactionError, mask_outbound_jpeg
 from .procedures import ProcedureRunner, ProcedureStore, procedure_from_dict
 from .router import ActionContext, ActionRouter
@@ -311,11 +319,15 @@ class SeatboxMCPServer:
             rt=rt,
             seat_key=seat_key,
         )
+        ax = getattr(rt, "ax", None)
+        all_nodes_fn = getattr(ax, "all_nodes", None)
+        ax_nodes = all_nodes_fn() if callable(all_nodes_fn) else ()
         try:
             outbound_jpeg, masked_n = mask_outbound_jpeg(
                 frame.jpeg_bytes,
                 src_size=(frame.src_width, frame.src_height),
                 hypr=getattr(rt.client, "hypr", None),
+                ax_nodes=ax_nodes,
                 policy=getattr(rt.executor, "policy", None),
                 crop_bbox=crop_bbox,
                 quality=quality,
@@ -456,11 +468,15 @@ class SeatboxMCPServer:
             frame = await self._settle_capture(prev_hash, settle_ms)
         else:
             frame = await self._settle_capture(prev_hash, settle_ms, rt=rt, seat_key=seat_key)
+        ax = getattr(rt, "ax", None)
+        all_nodes_fn = getattr(ax, "all_nodes", None)
+        ax_nodes = all_nodes_fn() if callable(all_nodes_fn) else ()
         try:
             outbound_jpeg, masked_n = mask_outbound_jpeg(
                 frame.jpeg_bytes,
                 src_size=(frame.src_width, frame.src_height),
                 hypr=getattr(rt.client, "hypr", None),
+                ax_nodes=ax_nodes,
                 policy=getattr(rt.executor, "policy", None),
                 quality=82,
                 fail_closed=True,
@@ -962,6 +978,36 @@ class SeatboxMCPServer:
                     profile=str(args.get("profile") or "desktop"),
                 )
                 return {"content": [{"type": "text", "text": json.dumps(live_payload)}]}
+            allowed_hosts = getattr(getattr(rt.executor, "policy", None), "allowed_api_hosts", None)
+            planner_url_arg = str(args.get("planner_url") or "").strip()
+            eff_planner_url = (
+                planner_url_arg
+                or os.environ.get("SEATBOX_API_BASE")
+                or os.environ.get("OPENAI_API_BASE")
+                or ""
+            ).strip()
+            if eff_planner_url:
+                norm_ep = normalize_pointing_url(eff_planner_url)
+                ep_ok, ep_err = validate_api_endpoint(norm_ep, allowed_hosts)
+                if not ep_ok:
+                    return {"content": [{"type": "text", "text": json.dumps({
+                        "ok": False,
+                        "status": "blocked",
+                        "seat_id": seat_key,
+                        "error": _scrub_mcp_error(ep_err),
+                    })}]}
+                explicit_key = str(args.get("planner_api_key") or "").strip()
+                resolved_key = explicit_key or resolve_api_key(norm_ep)
+                has_real_key = bool(explicit_key) or (bool(resolved_key) and resolved_key != "local")
+                parsed_ep = urlparse(norm_ep)
+                ep_host = (parsed_ep.hostname or "").lower()
+                if has_real_key and parsed_ep.scheme.lower() == "http" and not is_loopback_host(ep_host):
+                    return {"content": [{"type": "text", "text": json.dumps({
+                        "ok": False,
+                        "status": "blocked",
+                        "seat_id": seat_key,
+                        "error": f"insecure_api_endpoint_with_key:{ep_host}",
+                    })}]}
             planner = ChunkPlanner(
                 rt.client,
                 overlay=ov,
@@ -971,6 +1017,7 @@ class SeatboxMCPServer:
                 ),
                 planner_url=args.get("planner_url"),
                 planner_api_key=args.get("planner_api_key"),
+                allowed_api_hosts=allowed_hosts,
                 planner_model=args.get("planner_model"),
                 planner_cli=args.get("planner_cli"),
                 pointing_url=args.get("pointing_url"),

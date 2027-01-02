@@ -41,6 +41,8 @@ class ModelConnectionOption:
     capabilities: tuple[str, ...]
     limitations: str
     action_label: str
+    grounder_reachable: bool = False
+    ollama_reachable: bool = False
 
 
 def _tcp_reachable(url: str, timeout_s: float = 0.2) -> bool:
@@ -65,6 +67,14 @@ def probe_model_connections(
     g_url = (grounder_url or e.get("SEATBOX_GROUNDER_URL") or "http://127.0.0.1:11480").strip()
     local_vlm_up = _tcp_reachable(g_url)
     ollama_up = _tcp_reachable(ollama_url)
+    if local_vlm_up and ollama_up:
+        local_status_label = "Local vision grounder and Ollama reachable"
+    elif local_vlm_up:
+        local_status_label = "Local vision grounder reachable (Ollama offline)"
+    elif ollama_up:
+        local_status_label = "Ollama reachable, local vision grounder offline"
+    else:
+        local_status_label = "No local model server running"
 
     codex_bin = shutil.which("codex")
     claude_bin = shutil.which("claude")
@@ -121,12 +131,8 @@ def probe_model_connections(
             billing="local_hardware",
             destination="127.0.0.1 (stays on this machine, £0)",
             tier="small_local",
-            ready=bool(local_vlm_up or ollama_up),
-            status_label=(
-                "Local vision endpoint reachable"
-                if (local_vlm_up or ollama_up)
-                else "No local model server running"
-            ),
+            ready=bool(local_vlm_up),
+            status_label=local_status_label,
             capabilities=("grounding", "local_ocr", "simple_forms"),
             limitations=(
                 "Honest notice: small local 2B–4B VLMs are fast for element grounding, "
@@ -134,6 +140,8 @@ def probe_model_connections(
                 "Pair with structured DOM/AT-SPI or a frontier planner for unfamiliar workflows."
             ),
             action_label="Use local model",
+            grounder_reachable=local_vlm_up,
+            ollama_reachable=ollama_up,
         ),
         ModelConnectionOption(
             id="existing_agent_mcp",

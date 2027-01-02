@@ -12,6 +12,7 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .policy import SecurityPolicy
 from .seat import SeatHandle
@@ -24,6 +25,28 @@ _BLOCKED_CHROMIUM_EXTRA_FLAGS: frozenset[str] = frozenset({
     "--disable-web-security",
     "--no-sandbox",
 })
+_ALLOWED_CHROMIUM_URL_SCHEMES: frozenset[str] = frozenset({
+    "http",
+    "https",
+    "file",
+    "about",
+    "data",
+})
+
+
+def _validate_chromium_url(url: str) -> str:
+    """Validate Chromium startup URL to block CLI flag injection and disallowed schemes."""
+    raw = "" if url is None else str(url)
+    if any(ch in raw for ch in ("\x00", "\r", "\n")):
+        raise ValueError(f"Invalid Chromium launch URL (control character rejected): {raw!r}")
+    clean = raw.strip()
+    if clean.startswith("-"):
+        raise ValueError(f"Invalid Chromium launch URL (flag injection rejected): {raw!r}")
+    if clean:
+        scheme = urlparse(clean).scheme.lower()
+        if scheme not in _ALLOWED_CHROMIUM_URL_SCHEMES:
+            raise ValueError(f"Disallowed Chromium launch URL scheme: {scheme or 'none'!r}")
+    return clean
 
 
 def find_chromium_binary() -> str:
@@ -145,6 +168,7 @@ class SeatAppLauncher:
         startup_timeout_s: float = 10.0,
         extra_args: list[str] | None = None,
     ) -> dict[str, Any]:
+        clean_url = _validate_chromium_url(url)
         if not seat.is_healthy():
             return {"ok": False, "status": "unavailable", "error": f"seat_not_ready:{seat.seat_id}"}
 
@@ -192,7 +216,8 @@ class SeatAppLauncher:
             "--remote-debugging-address=127.0.0.1",
             f"--window-size={w},{h}",
             *(extra_args or []),
-            url,
+            "--",
+            *([clean_url] if clean_url else []),
         ]
         proc = subprocess.Popen(
             argv,

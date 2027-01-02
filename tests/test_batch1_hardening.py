@@ -86,8 +86,10 @@ def test_doctor_reads_available_key_from_warm_providers(monkeypatch: pytest.Monk
     assert info["any_model_ready"] is True
 
 
-def test_voice_engine_speak_pipes_audio_to_player() -> None:
-    eng = LocalVoiceEngine(VoiceEngineConfig(enable_tts=True))
+def test_voice_engine_speak_pipes_audio_to_player(tmp_path: Path) -> None:
+    model = tmp_path / "voice.onnx"
+    model.write_bytes(b"fake-onnx")
+    eng = LocalVoiceEngine(VoiceEngineConfig(enable_tts=True, model_path=str(model)))
     calls: list[tuple[list[str], bytes | None]] = []
 
     def fake_run(cmd: list[str], **kwargs):
