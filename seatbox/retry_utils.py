@@ -113,6 +113,20 @@ _GENERIC_PARAM_ERROR_RE = re.compile(
     r"does\s+not\s+support\s+(?:param(?:eter)?|field)",
     re.IGNORECASE,
 )
+_OTHER_NAMED_PARAM_RE = re.compile(
+    r"(?:unsupported\s+param(?:eter)?|unknown\s+(?:param(?:eter)?|field|argument)|"
+    r"unrecognized\s+(?:request\s+)?(?:param(?:eter)?|field|argument)|"
+    r"unexpected\s+(?:param(?:eter)?|field|argument|keyword)|"
+    r"extra_forbidden|invalid\s+param(?:eter)?|additional\s+properties(?:\s+are\s+not\s+allowed)?)"
+    r"\s*[:=]\s*['\"]?([a-zA-Z_][a-zA-Z0-9_.-]*)",
+    re.IGNORECASE,
+)
+_ALLOWED_GENERIC_PARAM_NAMES: frozenset[str] = frozenset({
+    "reasoning_effort",
+    "response_format",
+    "json_object",
+    "json_mode",
+})
 _NON_PARAM_400_RE = re.compile(
     r"invalid\s+image|image\s+(?:url|format|decode|size|too\s+large)|context\s+length|"
     r"maximum\s+context|too\s+many\s+tokens|token\s+limit|content\s+policy|safety|"
@@ -128,10 +142,11 @@ def strip_optional_param_on_400(
 ) -> str | None:
     """Strip one unsupported optional LLM param (`reasoning_effort` or `response_format`) on HTTP 400.
 
-    Uses an allowlist: strips only when the 400 body explicitly names `reasoning_effort`,
-    `response_format`/`json_object`, or a generic parameter-rejection error (without matching
-    non-parameter 400s such as invalid image, context length, auth, billing, or unknown model).
-    Empty-body or unrelated generic HTTP 400s (e.g. ``"bad request"``) do not poison caps.
+    Uses a strict allowlist: strips only when the 400 body explicitly names `reasoning_effort`,
+    `response_format`/`json_object`, or a generic parameter-rejection error that does NOT name
+    an unrelated parameter (e.g. ``"unsupported parameter: temperature"``) or non-parameter error
+    (invalid image, context length, auth, billing, unknown model). Empty-body or unrelated generic
+    HTTP 400s (e.g. ``"bad request"``) never poison capabilities.
     """
     if "reasoning_effort" not in payload and "response_format" not in payload:
         return None
@@ -142,8 +157,12 @@ def strip_optional_param_on_400(
     names_jm = bool(_JSON_MODE_HINT_RE.search(err))
     if _NON_PARAM_400_RE.search(err) and not (names_re or names_jm):
         return None
-    if not (names_re or names_jm or _GENERIC_PARAM_ERROR_RE.search(err)):
-        return None
+    if not (names_re or names_jm):
+        if not _GENERIC_PARAM_ERROR_RE.search(err):
+            return None
+        named_other = _OTHER_NAMED_PARAM_RE.findall(err)
+        if any(tok.lower() not in _ALLOWED_GENERIC_PARAM_NAMES for tok in named_other):
+            return None
     if names_jm and not names_re and "response_format" in payload:
         payload.pop("response_format", None)
         cap_entry["json_mode"] = False

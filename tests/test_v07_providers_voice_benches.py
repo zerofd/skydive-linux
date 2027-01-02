@@ -144,6 +144,10 @@ def test_grounder_profiles_and_benchmark_helpers(tmp_path: Path):
     assert parse_dive_ril_point("«annotate!500,250»") == (0.5, 0.25)
     assert parse_dive_ril_point("504,102") == (0.504, 0.102)
     assert parse_dive_ril_point("«428,209»") == (0.428, 0.209)
+    assert parse_dive_ril_point("do not click!100,200 here") is None
+    assert parse_dive_ril_point("notclick!100,200") is None
+    assert parse_dive_ril_point("«504,102") is None
+    assert parse_dive_ril_point("504,102»") is None
     assert parse_dive_ril_point('open!"https://www.youtube.com"') is None
     assert parse_dive_ril_point("9999,10") is None
     assert parse_dive_ril_point("noop!") is None

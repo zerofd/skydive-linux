@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 _ZERO_WIDTH_RE = re.compile(
     r"[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef\x00]"
 )
-_UNTRUSTED_TAG_RE = re.compile(r"<\s*(/?)\s*(untrusted_screen_text)\b([^>]*)(>?)", re.IGNORECASE)
+_UNTRUSTED_TAG_WORD_RE = re.compile(r"(untrusted_screen_text)\b([^>]*)(>?)", re.IGNORECASE)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
 
@@ -47,14 +47,31 @@ _space_zero_width = space_zero_width
 
 
 def neutralize_untrusted_tags(text: str) -> str:
-    """Escape embedded `<untrusted_screen_text>` open/close tags (case, whitespace & ZWSP variants)."""
+    """Escape embedded `<untrusted_screen_text>` open/close tags in strictly O(n) time."""
     if not text:
         return ""
     cleaned = strip_zero_width(text)
-    return _UNTRUSTED_TAG_RE.sub(
-        lambda m: f"&lt;{m.group(1)}{m.group(2)}{m.group(3)}{'&gt;' if m.group(4) else ''}",
-        cleaned,
-    )
+    if "untrusted_screen_text" not in cleaned.lower():
+        return cleaned
+    out: list[str] = []
+    pos = 0
+    for m in _UNTRUSTED_TAG_WORD_RE.finditer(cleaned):
+        word_start = m.start()
+        j = word_start - 1
+        while j >= pos and cleaned[j].isspace():
+            j -= 1
+        slash = ""
+        if j >= pos and cleaned[j] == "/":
+            slash = "/"
+            j -= 1
+            while j >= pos and cleaned[j].isspace():
+                j -= 1
+        if j >= pos and cleaned[j] == "<":
+            out.append(cleaned[pos:j])
+            out.append(f"&lt;{slash}{m.group(1)}{m.group(2)}{'&gt;' if m.group(3) else ''}")
+            pos = m.end()
+    out.append(cleaned[pos:])
+    return "".join(out)
 
 
 def wrap_untrusted_screen_text(text: str, *, label: str = "") -> str:
@@ -75,7 +92,7 @@ DESTRUCTIVE_VERBS_RE = re.compile(
     r"\b("
     r"send|post|publish|tweet|reply|submit|deploy|merge|push|force[- ]push|"
     r"delete|confirm\s+deletion|remove|empty\s+trash|move\s+to\s+trash|uninstall|overwrite\s+file|approve\s+(?:pr|pull\s+request)|"
-    r"rm\s+-[a-z]*[rR][a-z]*f|rm\s+-[a-z]*f[a-z]*[rR]|"
+    r"rm\s+-(?:[rR][fF]|[fF][rR])\b|"
     r"erase\s+(?:all|disk|drive|data|everything|history|device|account|volume|partition|files?)|"
     r"wipe|format|destroy|drop\s+(?:table|database|schema|index)|truncate\s+table|"
     r"mkfs(?:\.\w+)?|dd\s+if=[^\n]*of=/dev/|"
@@ -297,7 +314,7 @@ _SHELL_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
 _TIMEOUT_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 _CMD_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;\n]")
 _FETCH_CMD_RE = re.compile(r"(?:^|\s|/)(?:curl|wget)(?:\s|$)", re.IGNORECASE)
-_COMMAND_LOOKUP_RE = re.compile(r"^(?:/\S+/)?command(?:\s+-[pvV]+)+(?:\s|$)")
+_COMMAND_LOOKUP_RE = re.compile(r"^(?:/\S+/)?command(?:\s+-p)*\s+-[pvV]*[vV][pvV]*(?:\s|$)")
 _PIPE_SHELL_TARGETS: frozenset[str] = frozenset({
     "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh",
     "fish", "python", "python3", "perl", "ruby", "node", "deno", "bun", "php", "lua", "osascript",

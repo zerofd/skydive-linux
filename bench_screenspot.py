@@ -11,6 +11,7 @@ import argparse
 import base64
 import json
 import math
+import re
 import statistics
 import time
 from dataclasses import asdict, dataclass
@@ -87,15 +88,25 @@ _DIVE_RIL_SYSTEM = (
 )
 
 
+_DIVE_NON_CLICK_VERB_RE = re.compile(
+    r"^\s*«?\s*(?:open|type|key|scroll|app|switch|confirm|wait_speech|noop|stop|escalate|done)!",
+    re.IGNORECASE,
+)
+
+
 def parse_dive_ril_point(raw_text: str) -> tuple[float, float] | None:
     """Parse a Dive-Vision RIL coordinate response (`click!x,y`, `annotate!x,y`, or bare `x,y`) into `[0, 1]` `(x, y)`."""
-    import re
-
     txt = str(raw_text or "").strip()
-    m = re.search(r"(?:click|dbl|rclick|annotate)!\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", txt)
+    if not txt:
+        return None
+    if txt.startswith("«") and txt.endswith("»"):
+        txt = txt[1:-1].strip()
+    elif "«" in txt or "»" in txt:
+        return None
+    m = re.fullmatch(r"(?:click|dbl|rclick|annotate)!\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", txt)
     if not m:
         # Dive-Vision 0.8B occasionally emits bare `x,y` (or `«x,y»`) without the `click!` verb prefix.
-        m = re.fullmatch(r"«?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*»?", txt)
+        m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", txt)
     if not m:
         return None
     rx, ry = float(m.group(1)), float(m.group(2))
@@ -156,7 +167,7 @@ def query_grounder_endpoint(
         msg = (((resp.json().get("choices") or [{}])[0]).get("message") or {})
         text = str(msg.get("content") or msg.get("reasoning_content") or "")
         pt = parse_dive_ril_point(text)
-        if pt is None:
+        if pt is None and not _DIVE_NON_CLICK_VERB_RE.match(text):
             pt = parse_grounder_point(text, profile=profile)
         return pt, round(dt_ms, 1), ""
 
@@ -299,7 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                         prompt_style=args.prompt_style,
                     )
                     lat_ms = round(lat_ms + lat2, 1)
-                    if pt2 is not None and not err2:
+                    if err2:
+                        err = f"stage2:{err2}"
+                    elif pt2 is not None:
                         remapped = remap_crop_point(
                             (pt2[0] * 1000.0, pt2[1] * 1000.0),
                             crop_rect,

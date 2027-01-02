@@ -396,7 +396,11 @@ int main(void) {
             int quality = 80, cx = -1, cy = -1, ov = 0;
             char prev_h[64] = {0};
             if (line[8] == ' ') {
-                sscanf(line + 9, "%d %d %d %d %63s", &quality, &cx, &cy, &ov, prev_h);
+                int parsed = sscanf(line + 9, "%d %d %d %d %63s", &quality, &cx, &cy, &ov, prev_h);
+                if (parsed < 1) {
+                    reply_error("bad_cap_diff_args");
+                    continue;
+                }
             }
             handle_capture_diff(&st, quality, cx, cy, ov, prev_h);
         } else if (strncmp(line, "CAP_REGION ", 11) == 0) {

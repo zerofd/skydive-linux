@@ -128,14 +128,18 @@ python3 bench_screenspot.py --dataset /path/to/screenspot.jsonl --profile qwen3v
 | `grim -t jpeg -q 75` baseline | Subprocess per capture on same `1920x1080@165Hz` Sway | 20 | **18.62 ms** | 25.33 ms | Reconnects Wayland + reallocates SHM per frame |
 | Local VLM pointing (Vulkan RADV) | RX 6600, `llama.cpp` Vulkan RADV + GBNF | 20 targets (500+ runs) | **316-464 ms** | - | `20/20` target hits |
 
-### External Grounding Benchmark (`ScreenSpot-v2` Desktop)
+### External Grounding Benchmark (`ScreenSpot-v2` Cross-Platform, `n=636`)
 
-Pinned stratified subset (`n=100`: `25` each of `macos`/`windows` × `text`/`icon`) from `HongxinLi/ScreenSpot_v2` (full methodology & SHA-256 hashes: [docs/BENCHMARKS_SCREENSPOT.md](docs/BENCHMARKS_SCREENSPOT.md)):
+Pinned `HongxinLi/ScreenSpot_v2` desktop (`n=306`), mobile (`n=302`), and partial shop shard (`n=28`) pools (full methodology, SHA-256 hashes, pre-fix baselines, and McNemar stats: [docs/BENCHMARKS_SCREENSPOT.md](docs/BENCHMARKS_SCREENSPOT.md)):
 
-| Local Grounder (`RX 6600` Vulkan) | Overall | Text (`50`) | Icon (`50`) | Mean L2 | p50 | p95 | Errors |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`Qwen3VL-4B-Instruct` (`Q4_K_M`)** | **`87.0%`** (87/100) | 88.0% | 86.0% | **0.04993** | 2,822 ms | 6,267 ms | `0` |
-| **`dive-vision-0.8b` v2.5 (`Q4_K_M`, 621 MiB)** | **`66.0%`** (66/100) | 76.0% | 56.0% | 0.07453 | **450.6 ms** | **941.9 ms** | `0` |
+| Local Grounder (`RX 6600` Vulkan, `Q4_K_M`) | Pool | Overall | Text | Icon | Parsed | Mean L2 | p50 | p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`Qwen3VL-4B-Instruct`** (`locate-only`, `2.8 GB`) | Desktop (`306`) | **`92.48%`** (283/306) | **94.44%** | **89.68%** | 306/306 | **0.04896** | 1,160 ms | 6,062 ms |
+| **`Qwen3VL-4B-Instruct`** (`locate-only`, `2.8 GB`) | Mobile (`302`) | **`94.70%`** (286/302) | **97.75%** | **90.32%** | 302/302 | **0.05457** | 5,214 ms | 6,243 ms |
+| **`Qwen3VL-4B-Instruct`** (`locate-only`, `2.8 GB`) | Shop shard (`28`) | **`92.86%`** (26/28) | **92.86%** | **92.86%** | 28/28 | **0.01920** | 6,361 ms | 19,499 ms |
+| **`Qwen3VL-2B-Instruct`** (default, `1.5 GB`) | Desktop (`306`) | `84.31%` (258/306) | 90.56% | 75.40% | 306/306 | 0.09106 | 835 ms | 4,758 ms |
+| **`dive-vision-0.8b` v2.5** (bare-`x,y`, `621 MiB`) | Desktop (`306`) | **`81.05%`** (248/306) | 91.11% | 66.67% | 300/306 | 0.08836 | **390 ms** | **485 ms** |
+| **`dive-vision-0.8b` v2.5** (bare-`x,y`, `621 MiB`) | Mobile (`302`) | **`87.42%`** (264/302) | 94.94% | 76.61% | 302/302 | 0.06919 | **448 ms** | **615 ms** |
 
 ### External Desktop Benchmark (`SkyBench` Linux, Unmodified)
 

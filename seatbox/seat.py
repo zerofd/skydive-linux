@@ -77,11 +77,20 @@ def _first_existing(paths: tuple[str, ...]) -> str:
 def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="ignore")
+        rparen = stat_text.rfind(")")
+        if rparen >= 0:
+            fields = stat_text[rparen + 2 :].split()
+            if fields and fields[0] == "Z":
+                return False
+    except OSError:
+        pass
+    return True
 
 
 def _reap_processes(procs: list[subprocess.Popen[Any]], wait_s: float = 1.0, *, leader_first: bool = False) -> None:
@@ -291,8 +300,10 @@ class SeatManager:
         self._spawned_pids: set[int] = set()
 
     def alive_spawned_pids(self) -> set[int]:
-        """Return PIDs spawned by this manager that are still alive (ignores unrelated host Sway)."""
-        return {pid for pid in self._spawned_pids if _pid_alive(pid)}
+        """Return PIDs spawned by this manager that are still alive (prunes dead/zombie PIDs)."""
+        alive = {pid for pid in self._spawned_pids if _pid_alive(pid)}
+        self._spawned_pids = set(alive)
+        return alive
 
     def create(self, config: SeatConfig | None = None) -> dict[str, Any]:
         cfg = config or SeatConfig()
@@ -410,6 +421,7 @@ class SeatManager:
             self._seats[seat_id] = handle
             return {"ok": True, "status": "ready", "seat": handle.to_dict(), "handle": handle}
         except Exception as exc:
+            self._spawned_pids.update(pids)
             _reap_processes(procs, wait_s=1.0)
             shutil.rmtree(runtime_dir, ignore_errors=True)
             return {"ok": False, "status": "unavailable", "error": f"seat_start_failed:{exc}"}

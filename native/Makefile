@@ -1,6 +1,7 @@
 CC ?= gcc
 WAYLAND_SCANNER ?= wayland-scanner
-CFLAGS = -O3 -Wall -Wextra -Werror -I.
+CFLAGS = -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -I.
+LDFLAGS = -Wl,-z,relro,-z,now
 ASAN_CFLAGS = -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I.
 LIBS = -lwayland-client -lturbojpeg -lxkbcommon -lm -lrt
 OVERLAY_LIBS = -lwayland-client -lcairo -lm
@@ -55,13 +56,13 @@ gen/%-protocol.c: protocols/%.xml | gen
 	$(WAYLAND_SCANNER) private-code $< $@.tmp && mv -f $@.tmp $@
 
 seatbox_wl: seatbox_wl.c $(WL_HDRS) $(PROTO_HDRS) $(PROTO_SRCS)
-	$(CC) $(CFLAGS) seatbox_wl.c $(PROTO_SRCS) -o $@.tmp $(LIBS) && mv -f $@.tmp $@
+	$(CC) $(CFLAGS) seatbox_wl.c $(PROTO_SRCS) -o $@.tmp $(LDFLAGS) $(LIBS) && mv -f $@.tmp $@
 
 seatbox_wl_asan: seatbox_wl.c $(WL_HDRS) $(PROTO_HDRS) $(PROTO_SRCS)
 	$(CC) $(ASAN_CFLAGS) seatbox_wl.c $(PROTO_SRCS) -o $@.tmp $(LIBS) && mv -f $@.tmp $@
 
 seatbox_overlay: seatbox_overlay.c $(OVERLAY_HDRS) $(OVERLAY_SRCS)
-	$(CC) $(CFLAGS) seatbox_overlay.c $(OVERLAY_SRCS) -o $@.tmp $(OVERLAY_LIBS) && mv -f $@.tmp $@
+	$(CC) $(CFLAGS) seatbox_overlay.c $(OVERLAY_SRCS) -o $@.tmp $(LDFLAGS) $(OVERLAY_LIBS) && mv -f $@.tmp $@
 
 seatbox_overlay_asan: seatbox_overlay.c $(OVERLAY_HDRS) $(OVERLAY_SRCS)
 	$(CC) $(ASAN_CFLAGS) seatbox_overlay.c $(OVERLAY_SRCS) -o $@.tmp $(OVERLAY_LIBS) && mv -f $@.tmp $@

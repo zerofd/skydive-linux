@@ -77,7 +77,7 @@ class SessionRegistry:
             rt.acquire_owner(f"mcp-{os.getpid()}-{seat_id}")
             await rt.client.start()
             await rt.sync_cursor()
-        except BaseException as exc:
+        except Exception as exc:
             rt.release_owner()
             self.seat_manager.stop(seat_id)
             return {"ok": False, "status": "unavailable", "error": f"seat_runtime_start_failed:{exc}"}

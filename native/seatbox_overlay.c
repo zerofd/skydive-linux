@@ -1047,7 +1047,11 @@ int main(void) {
             }
             size_t avail = in_cap - 1 - in_used;
             ssize_t n = read(STDIN_FILENO, in_buf + in_used, avail);
-            if (n <= 0) break;
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (n == 0) break;
             in_used += (size_t)n;
             in_buf[in_used] = '\0';
 

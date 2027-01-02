@@ -94,7 +94,10 @@ def connect_host(
     if target.is_file():
         raw = target.read_text(encoding="utf-8").strip()
         if raw:
-            loaded = json.loads(raw)
+            try:
+                loaded = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Malformed JSON in {target}: {exc}") from exc
             if not isinstance(loaded, dict):
                 raise ValueError(f"Expected JSON object in {target}")
             data = loaded
