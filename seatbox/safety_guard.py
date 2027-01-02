@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u115f\u3164\ufe0f\x00]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u115f\u1160\u2800\u3164\ufe0f\uffa0\x00]")
 _UNTRUSTED_TAG_RE = re.compile(r"<\s*(/?)\s*(untrusted_screen_text)\b([^>]*)(>?)", re.IGNORECASE)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
@@ -68,11 +68,11 @@ DESTRUCTIVE_VERBS_RE = re.compile(
     r"\b("
     r"send|post|publish|tweet|reply|submit|deploy|merge|push|force[- ]push|"
     r"delete|confirm\s+deletion|remove|empty\s+trash|move\s+to\s+trash|uninstall|overwrite\s+file|approve\s+(?:pr|pull\s+request)|"
-    r"rm\s+(?:-[a-z]*\s+)*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)|"
+    r"rm\s+(?:-[a-z]*\s+|--[a-z-]+\s+)*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+(?:-[a-z]+\s+)*-f|-f\s+(?:-[a-z]+\s+)*-r|--recursive\s+(?:-[a-z-]+\s+)*(?:-f|--force)|--force\s+(?:-[a-z-]+\s+)*(?:-r|--recursive))|"
     r"erase\s+(?:all|disk|drive|data|everything|history|device|account|volume|partition|files?)|"
     r"wipe|format|destroy|drop\s+(?:table|database|schema|index)|truncate\s+table|"
-    r"mkfs(?:\.\w+)?|dd\s+if=.*of=/dev/|chmod\s+(?:(?:-[a-z]*r[a-z]*|--recursive)\s+(?:[0-7]*777|(?:a|ugo|go)\+rwx)|(?:[0-7]*777|(?:a|ugo|go)\+rwx)\s+(?:-[a-z]*r[a-z]*|--recursive))|"
-    r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo(?:\s+-[a-zA-Z]+\s+\S+)*\s+)?(?:(?:/\S+/)?env(?:\s+-[a-zA-Z]+)*\s+)?(?:/\S+/)?(?:sh|bash|zsh|python3?|perl)\b|"
+    r"mkfs(?:\.\w+)?|dd\s+if=.*of=/dev/|chmod\s+(?:(?:-[a-z]*r[a-z]*|--recursive)\s+(?:[0-7]*777|[augo]+[+=]rwx)|(?:[0-7]*777|[augo]+[+=]rwx)\s+(?:-[a-z]*r[a-z]*|--recursive))|"
+    r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo(?:\s+(?:--?[a-zA-Z0-9-]+(?:=\S+)?|\S+))*\s+)?(?:(?:/\S+/)?env(?:\s+(?:-[a-zA-Z]+(?:\s+\S+)?|[A-Za-z_][A-Za-z0-9_]*=\S+))*\s+)?(?:/\S+/)?(?:sh|bash|zsh|python3?|perl)\b|"
     r"shred\b|kill\s+-9\b|shutdown\b|reboot\b|"
     r"purge|reset|factory\s+reset|"
     r"deactivate|terminate|revoke|grant\s+admin|"

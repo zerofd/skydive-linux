@@ -23,9 +23,10 @@ _SENSITIVE_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._\-]{8,}", re.IGNORECASE), r"\1REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{12,}\b"), "sk-REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{20,}\b"), "AIzaREDACTED"),
-    (re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b"), "gh-REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "gh-REDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b"), "gh-REDACTED"),
     (re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9\-]{16,}\b"), "xox-REDACTED"),
-    (re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}\b"), "AKIAREDACTED"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "AKIAREDACTED"),
 )
 
 

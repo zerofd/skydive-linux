@@ -1016,7 +1016,18 @@ def _record_preflight_failure(args: Any, preflight: PreflightResult) -> None:
 
 
 async def main_async(args):
+    prev_chromium = os.environ.get("SEATBOX_CHROMIUM_BIN")
     os.environ["SEATBOX_CHROMIUM_BIN"] = args.chromium
+    try:
+        return await _main_async_inner(args)
+    finally:
+        if prev_chromium is None:
+            os.environ.pop("SEATBOX_CHROMIUM_BIN", None)
+        else:
+            os.environ["SEATBOX_CHROMIUM_BIN"] = prev_chromium
+
+
+async def _main_async_inner(args):
     transport = str(getattr(args, "transport", "http") or "http")
     preflight: PreflightResult | None = None
     if getattr(args, "preflight_check", True):

@@ -761,7 +761,11 @@ def run_pip_cockpit(
                 )
                 time.sleep(3.0)
                 proc.terminate()
-                proc.wait(timeout=2.0)
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
                 eng = LocalVoiceEngine()
                 res = eng.transcribe_file(wav_path)
                 txt = str(res.get("text") or "").strip()
