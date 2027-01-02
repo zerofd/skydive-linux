@@ -44,8 +44,9 @@ def test_shell_extractor_strips_wrapper_flags_and_launchers() -> None:
     assert safety_guard._extract_shell_command("env -a fake bash")[0] == "bash"
     assert safety_guard._extract_shell_command("env -ia fake bash")[0] == "bash"
     assert safety_guard._extract_shell_command("sudo -g -a bash")[0] == "bash"
-    # GNU env treats S in -CS as the argument to -C, not -S split-string.
+    # GNU env treats S in -CS / -uS as the argument to -C / -u, not -S split-string.
     assert safety_guard._extract_shell_command("env -CS /tmp bash")[0] == "/tmp"
+    assert safety_guard._extract_shell_command("env -uS HOME bash")[0] == "HOME"
 
 
 def test_destructive_verbs_and_obfuscation_chars_blocked() -> None:
@@ -194,6 +195,20 @@ def test_strip_optional_param_on_400_avoids_poisoning() -> None:
     assert caps == {"reasoning_effort": False, "json_mode": True}
     assert strip_optional_param_on_400(payload, caps, "") == "json_mode"
     assert caps == {"reasoning_effort": False, "json_mode": False}
+
+    # Explicit response_format error pops response_format directly without poisoning reasoning_effort.
+    caps2 = {"reasoning_effort": True, "json_mode": True}
+    payload2: dict[str, object] = {"reasoning_effort": "none", "response_format": {"type": "json_object"}}
+    assert strip_optional_param_on_400(payload2, caps2, "unsupported parameter: response_format") == "json_mode"
+    assert caps2 == {"reasoning_effort": True, "json_mode": False}
+    assert "reasoning_effort" in payload2 and "response_format" not in payload2
+
+    # Ambiguous non-param 400s mentioning 'unsupported'/'unknown' must NOT poison capability cache.
+    caps3 = {"reasoning_effort": True, "json_mode": True}
+    payload3: dict[str, object] = {"reasoning_effort": "none", "response_format": {"type": "json_object"}}
+    assert strip_optional_param_on_400(payload3, caps3, "invalid image; unsupported format") is None
+    assert strip_optional_param_on_400(payload3, caps3, "unknown model foo") is None
+    assert caps3 == {"reasoning_effort": True, "json_mode": True}
 
 
 def test_zero_width_re_neutralizes_soft_hyphen_and_nul() -> None:
